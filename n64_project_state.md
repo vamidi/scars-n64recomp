@@ -1124,3 +1124,45 @@ completion belonging to the other. Next step is per-thread tracing of which
 queue each thread parks on and which messages it consumes over the whole run
 (the ring already records park-recv/recv with thread ids - dump it *before* the
 stall, not only at the end).
+
+### Update 2: three real bugs fixed, stall reduced to ~1 in 5
+
+The stall dump now prints waiter thread ids and a thread table, which exposed
+two more defects:
+
+1. **`thread_queue_remove` was broken.** It re-resolved the head on every
+   iteration instead of walking the links, so it could only remove the head and
+   looped forever on any list whose head had a successor. A thread could
+   therefore never be removed from the middle of a blocked list.
+2. **Blocked-recv registrations were never cleared** when a thread was resumed
+   by something other than a delivery to that queue. The dump caught the proof:
+   `T4` registered on both the SP queue and the PRENMI queue at the same time -
+   impossible by construction. A stale entry at the head makes the next delivery
+   wake the wrong thread, and the real waiter sleeps forever. `do_recv` now
+   always deregisters when the wait ends.
+3. **`MessageQueueControl`'s documented defaults were never applied.**
+   `requeue_enabled` started all-zero and only `set_message_queue_control()`
+   wrote it, so nothing retried and a completion could be silently discarded
+   while its queue was momentarily full - losing the only wake-up a blocked
+   thread was waiting for. It is now initialised from the default-constructed
+   control struct (sp/dp/si/timer retry; ai/vi/pi drop).
+
+Measured effect: before these, 4 of 8 runs stalled. After, 4 of 5 runs reach
+700+ audio tasks and the fifth still stops. (The machine was at 100% CPU from
+unrelated processes, so treat the ratio as indicative, not precise.)
+
+The residual stall still shows the same dump: 2 messages pending in the host
+queue, `SP valid=0/1 recv_waiters=2`, and SI/AI/VI/DP each holding one
+unconsumed completion.
+
+### The architectural hole that is left
+Delivery of an external message only happens when a *guest* thread runs
+(`wait_for_external_message` / `dequeue_external_messages`). If the last running
+guest thread parks while messages are pending, nobody delivers them, and the
+message that would wake someone sits in the host queue forever. That is the
+"known limitation" comment in `threads.cpp::run_next_thread_and_wait`.
+
+Now that guest-queue mutation is under `guest_mq_mutex`, a *host* thread can
+safely pump: e.g. the VI thread (always alive) draining the external queue into
+the guest queues. That would make delivery independent of guest scheduling and
+is the next change to make.
