@@ -1191,3 +1191,25 @@ Cumulative history of this stall: check-then-park window, broken
 `thread_queue_remove`, stale blocked-recv registrations, unapplied requeue
 defaults, and finally delivery depending on a guest thread. Each was a separate
 defect; the last one was the architectural hole.
+
+### Update 4: audio actually reaches the speakers
+
+Until now the port was silent even with a working engine, for two independent
+reasons:
+
+1. **No output path.** `audio_queue_samples` only counted and printed peaks;
+   `audio_frames_remaining()` returned 0 and nothing ever opened a device. The
+   samples stayed in memory. Added `src/runtime/audio_out.cpp`: an SDL audio
+   device (48 kHz S16 stereo) plus an `SDL_AudioStream` converting from the game
+   rate (48000 during boot, then 22050), wired into the three audio callbacks.
+   `SDL_Init` in the frontend now requests `SDL_INIT_AUDIO`.
+2. **No backpressure.** A frame is 1984 samples (~45 ms at 22050 Hz) but the game
+   submitted one per VI (16.7 ms), i.e. ~2.7x realtime. On hardware the AI FIFO
+   makes the driver wait. `guest_hw_audio_queued` now waits while the *device*
+   queue exceeds 60 ms (bounded by a 200 ms timeout so a bad guest cannot wedge
+   the SP thread). Pacing on the real device queue matters: the clock-based
+   estimate reported a drained AI while the host queue was 250 ms deep.
+
+Measured after both: 0 dropped frames over 25 s, one audio frame per ~45 ms
+(`rsp=589` at `vis=1440`), device open at 48 kHz, no crashes. HLE audio is now
+the default; `SCARS_AUDIO_HLE=0` selects the silent tracing stub.

@@ -1,5 +1,6 @@
 #include "trace_backend.h"
 #include "audio_hle.h"
+#include "audio_out.h"
 #include "guest_hw.h"
 #include "scars_log.h"
 
@@ -133,7 +134,10 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
     // ACMD list instead of executing microcode.
     static const bool use_audio_hle = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE");
-        return value != nullptr && std::strcmp(value, "0") != 0;
+        // On by default: the recompiled aspMain cannot complete a task (see
+        // N64_PROJECT_STATE.md), so this is the only path that produces sound.
+        // Set SCARS_AUDIO_HLE=0 for the silent tracing stub.
+        return value == nullptr || std::strcmp(value, "0") != 0;
     }();
     if (use_audio_hle && task->t.type == M_AUDTASK && audio_hle_ready()) {
         return &audio_hle_run;
@@ -157,6 +161,7 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
 
 void audio_queue_samples(int16_t* samples, size_t sample_count) {
     guest_hw_audio_queued(static_cast<uint32_t>(sample_count * sizeof(int16_t)));
+    audio_out_queue(samples, sample_count);
     const unsigned long long index = audio_buffers.fetch_add(1) + 1;
     audio_bytes.fetch_add(sample_count * sizeof(int16_t));
 
@@ -176,11 +181,12 @@ void audio_queue_samples(int16_t* samples, size_t sample_count) {
 }
 
 size_t audio_frames_remaining() {
-    return 0;
+    return audio_out_frames_remaining();
 }
 
 void audio_set_frequency(uint32_t frequency) {
     guest_hw_set_audio_rate(frequency);
+    audio_out_set_rate(frequency);
     logf("audio frequency set to %" PRIu32 " Hz", frequency);
 }
 

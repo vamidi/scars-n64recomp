@@ -60,7 +60,7 @@ void open_available_controllers() {
 } // namespace
 
 bool sdl_init() {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         logf("SDL_Init failed: %s", SDL_GetError());
         return false;
     }

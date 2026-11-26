@@ -1,8 +1,10 @@
 #include "guest_hw.h"
+#include "audio_out.h"
 #include "scars_log.h"
 
 #include <algorithm>
 #include <chrono>
+#include <thread>
 
 namespace scars {
 namespace {
@@ -88,10 +90,43 @@ void guest_hw_set_audio_rate(uint32_t hz) {
     logf("guest AI sample rate = %u Hz", hz);
 }
 
+// Backpressure. A frame of this game's audio is 1984 samples (~45 ms at
+// 22050 Hz) but it is submitted once per VI (16.7 ms), so the guest produces
+// roughly 2.7x realtime unless something makes it wait. On hardware the AI FIFO
+// does: the driver blocks until the previous buffer has drained. Without this,
+// the host queue grows without bound and either the latency is enormous or
+// frames have to be thrown away (audible gaps). Wait here instead, with a hard
+// timeout so a misbehaving guest can never wedge the SP thread.
+void wait_for_ai_room() {
+    constexpr uint32_t kMaxBacklogMs = 60;
+    constexpr auto kMaxWait = std::chrono::milliseconds(200);
+
+    const auto deadline = clock::now() + kMaxWait;
+    for (;;) {
+        // The device queue is the real FIFO; the clock estimate above can drift
+        // from it (and does - it reports a drained AI while the host queue is
+        // hundreds of milliseconds deep). Pace on the truth when we have it.
+        const uint32_t host_bytes = static_cast<uint32_t>(audio_out_frames_remaining() * 4);
+        const uint32_t remaining = state.playing ? state.queued_bytes - consumed_bytes() : 0;
+        const uint32_t backlog_bytes = std::max(host_bytes, remaining);
+        const uint32_t backlog_ms = state.sample_rate != 0
+            ? static_cast<uint32_t>(static_cast<uint64_t>(backlog_bytes) * 1000ull / (4ull * state.sample_rate))
+            : 0;
+
+        if (backlog_ms <= kMaxBacklogMs || clock::now() >= deadline) {
+            return;
+        }
+        publish();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
 void guest_hw_audio_queued(uint32_t bytes) {
     if (state.rdram == nullptr || bytes == 0) {
         return;
     }
+
+    wait_for_ai_room();
 
     const uint32_t remaining = state.playing ? state.queued_bytes - consumed_bytes() : 0;
     if (!state.playing || remaining == 0) {
