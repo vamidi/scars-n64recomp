@@ -1166,3 +1166,28 @@ Now that guest-queue mutation is under `guest_mq_mutex`, a *host* thread can
 safely pump: e.g. the VI thread (always alive) draining the external queue into
 the guest queues. That would make delivery independent of guest scheduling and
 is the next change to make.
+
+### Update 3: the stall is gone (host pump + guaranteed re-check)
+
+Delivery of host-queued completions no longer depends on a guest thread running:
+
+1. **Host pump.** `vi_thread_func` (the one thread that is always alive) now calls
+   `ultramodern::dequeue_external_messages()` every retrace, so completions reach
+   the guest queues even when every guest thread is parked.
+2. **One lock for all guest scheduler state.** The message-queue structures and
+   the thread queues now share `ultramodern::guest_state_mutex()`; the queue
+   primitives take it themselves, so the host pump and guest threads can mutate
+   the same state safely.
+3. **Parked threads re-check.** `run_next_thread_and_wait` waits 2 ms instead of
+   blocking forever, so a thread that parks still pumps and re-checks its own
+   queue. Any conceivable missed wake-up is now a 2 ms delay, not a deadlock.
+
+Measured: 14 of 14 default runs reached 573-587 audio tasks (previously ~50%
+stalled), and two 20-second runs with `SCARS_AUDIO_HLE=1` reached
+`vis=1080 rsp=1067 audio=1067` with real peaks (31958, 15665) - one task per VI,
+no drift.
+
+Cumulative history of this stall: check-then-park window, broken
+`thread_queue_remove`, stale blocked-recv registrations, unapplied requeue
+defaults, and finally delivery depending on a guest thread. Each was a separate
+defect; the last one was the architectural hole.
