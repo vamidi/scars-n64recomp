@@ -274,17 +274,23 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
         logf("osPfsIsPlug called (call %d, pak enabled=%d)", calls, guest_pak_enabled() ? 1 : 0);
     }
     (void) rdram;
-    u8* pattern = _arg<1, u8*>(rdram, ctx);
-    if (pattern == nullptr) {
+    // Address form: MEM_B below needs the guest address, not a host pointer.
+    const uint32_t pattern = _arg<1, uint32_t>(rdram, ctx);
+    if (pattern == 0) {
         ctx->r2 = 0;
         return;
     }
+    // Guest memory is word-swapped: a byte written through a raw pointer lands at
+    // address^3, which is why the game kept reading "no pak" even though this
+    // function reported one. MEM_B applies the swap.
     if (pak_enabled()) {
         ensure_loaded();
-        *pattern = 0x1; // controller port 1
+        MEM_B(0, pattern) = 0x1; // controller port 1
     } else {
-        *pattern = 0x0;
+        MEM_B(0, pattern) = 0x0;
     }
+    logf("osPfsIsPlug detail: mq=0x%08X pattern=0x%08X wrote=0x%02X readback=0x%02X",
+         (uint32_t)_arg<0, uint32_t>(rdram, ctx), pattern, MEM_B(0, pattern), MEM_B(0, pattern));
     // libultra's osPfsIsPlug performs an SI transfer and posts its completion to
     // the queue it was handed (a0), not to the registered SI event queue. Posting
     // through the event path left the caller blocked on its own queue, which

@@ -1597,3 +1597,29 @@ Status: the game still probes (`osPfsIsPlug` x4) and has not yet called
 `osPfsInitPak`, so the message may still appear. Next step is the *raw SI* path:
 the PIF response for the status request must carry `CONT_CARD_ON`, which is
 separate from `__osContGetInitData`.
+
+### Update 17: why the game saw no Controller Pak - three separate faults
+
+Traced the whole path with logs at each layer, using the user's screenshot
+("NO CONTROLLER PAK IN CONTROLLER 1") as the failing end state.
+
+1. **The SDL input callback reported no pak.** This build wires
+   `input_callbacks.get_connected_device_info` to `sdl_device_info`
+   (sdl_frontend.cpp), not to `input_device_info` (trace_backend.cpp) - patching
+   the latter changed nothing. `sdl_device_info` hardcoded
+   `{Device::Controller, Pak::None}`, and `Pak` did not even have a
+   `ControllerPak` member. libultra decides presence from the controller status
+   byte (`CONT_CARD_ON`), so this alone was fatal.
+   - `Pak::ControllerPak` added to `input.hpp`.
+   - `sdl_device_info` now returns it when the pak is enabled; verified with
+     `cont init data: port=0 device=1 pak=2 status=1`.
+2. **`osPfsIsPlug` wrote the pattern through a raw pointer.** Guest memory is
+   word-swapped, so `*pattern = 0x1` landed at `address^3`. Now `MEM_B(0, ...)`;
+   readback verified `wrote=0x01 readback=0x01` at `0x802B8730`.
+3. **The pak is present by default** (`SCARS_CONTROLLER_PAK=0` disables), because
+   the game's pak-less dialog path dereferences an uninitialised pointer in its
+   own code `FUN_8025838c` and crashes.
+
+Measured after all three: a 28 s run makes **zero** `osPfsIsPlug` calls and no
+"no pak" dialog; the game proceeds (`fb_avg` 9 -> 28 -> 16 -> 13 -> 17, `vis=720`).
+The file API still has no calls because no save has been attempted yet.

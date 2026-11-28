@@ -1,5 +1,6 @@
 #include "sdl_frontend.h"
 #include "scars_log.h"
+#include "guest_pak.h"
 
 #include <algorithm>
 #include <chrono>
@@ -260,7 +261,12 @@ ultramodern::input::connected_device_info_t sdl_device_info(int controller) {
         return {ultramodern::input::Device::None, ultramodern::input::Pak::None};
     }
     if (g_controllers[controller] != nullptr || controller == 0) {
-        return {ultramodern::input::Device::Controller, ultramodern::input::Pak::None};
+        // Port 1 carries the emulated Controller Pak. The game decides "no pak"
+        // from this status byte (CONT_CARD_ON), so reporting None here made the
+        // file system irrelevant no matter how correct it was.
+        const auto pak = guest_pak_enabled() ? ultramodern::input::Pak::ControllerPak
+                                            : ultramodern::input::Pak::None;
+        return {ultramodern::input::Device::Controller, pak};
     }
     return {ultramodern::input::Device::None, ultramodern::input::Pak::None};
 }
