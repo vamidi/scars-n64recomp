@@ -355,15 +355,20 @@ void cmd_envmixer(uint32_t samples) {
                              : (g_engine.vol[0x6] != 0 ? g_engine.vol[0x6] : 0);
     // The aux pair is the reverb send.  POLEF is stubbed, so apply a fixed
     // return loss here instead of the unwritten filter's attenuation.
-    // Reverb return level. POLEF (the reverb 1-pole filter) is not implemented,
-    // so the send is both unfiltered and unattenuated; at the raw gain the mix
-    // clipped on 12% of frames (peaks pinned at 32767, audible as harsh bursts).
-    // Half the raw send keeps the reverb while leaving headroom: measured 0
-    // clipped frames over 220, median peak ~15400, p90 ~21100.
+    // Reverb return level, disabled by default.
+    //
+    // POLEF (the reverb's 1-pole filter) is not implemented, so the aux send is
+    // mixed back unfiltered and unattenuated. Measured against a recording of the
+    // real game at the same passage: RMS 3936 with the return at 0.5 vs 1870 for
+    // the hardware, i.e. 2.1x too loud and a wash of high-frequency energy (the
+    // reported "extra noise"); with the return muted the level matches hardware
+    // almost exactly (1856 vs 1870). So the dry mix gain is correct and the
+    // reverb path is what is wrong. Re-enable per taste with
+    // SCARS_AUDIO_HLE_AUX_GAIN=0.5, or fix POLEF and restore it properly.
     static const double aux_scale = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE_AUX_GAIN");
         const double parsed = value != nullptr ? std::atof(value) : -1.0;
-        return parsed >= 0.0 ? parsed : 0.5;
+        return parsed >= 0.0 ? parsed : 0.0;
     }();
     const int32_t aux_gain = static_cast<int32_t>((g_engine.vol[0x8] / 4) * aux_scale);
 
