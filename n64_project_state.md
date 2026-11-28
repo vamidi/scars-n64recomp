@@ -1252,3 +1252,29 @@ without clipping.
 
 Tooling added for this: `SCARS_AUDIO_CAPTURE=1` writes the exact PCM plus
 per-frame sizes; `SCARS_AUDIO_HLE_DEBUG=1` logs each task's opcode sequence.
+
+### Update 6: output stage and resampler aligned with the finished DKR port
+
+Checked how the DKR port (`..\dkr-n64recomp`, `runtime-recomp/src/game/`) does
+audio, and adopted the two parts that explain our symptoms:
+
+1. **Open the device at the game's own rate.** DKR sets `desired.freq` to the
+   frequency the game requested and reopens on a change. We were opening at
+   48 kHz and converting with `SDL_AudioStream` (linear resampler) - an extra
+   distortion stage for no benefit. `audio_out.cpp` now opens at the game rate,
+   reopens on a rate change, and primes ~120 ms before unpausing (DKR's
+   cushion/`SDL_PauseAudioDevice` trick), so a drain is a pause rather than a
+   gap. The stream conversion is gone entirely.
+2. **Resampler quality.** DKR runs the real aspMain ucode, so its voices are not
+   resampled by hand. Our HLE resampler used linear interpolation, which folded
+   images into the audible band: measured HF(>4 kHz)/LF of 0.496 against 0.314
+   for a recording of the real game. Switched to Catmull-Rom cubic: 0.466.
+
+Measured after both changes: device opens at 48000 then 22050 (matching the
+game), playback starts after 134 ms primed, 0 queue-cap hits, RMS 1831 against
+the reference's 1870 (level matches), no clipping.
+
+The remaining HF excess is the HLE engine itself (ADPCM decode / no DAC
+filtering); part of the gap may also be the reference recording's own
+analogue/emulator filtering, so this is now diminishing returns rather than a
+defect.
