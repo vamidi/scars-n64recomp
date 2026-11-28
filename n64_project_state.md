@@ -1360,3 +1360,28 @@ during boot - the game only touches the pak when the player saves. So the next
 step is to reach an in-game save and check the `controller pak:` log lines
 (allocate / delete / read-write) and that `SCARS.pak` grows. Until that is
 verified, `SCARS_CONTROLLER_PAK` stays opt-in.
+
+### Update 9: the reported crash was our own stall diagnostic
+
+Windows recorded two crashes at 15:31 - an access violation at
+`scars.exe+0x1f4b49` and a `0xc0000409` abort in ucrtbase. Resolving the offset
+against the PDB:
+
+```
+scars_dump_running_queue(void)
+thirdparty/N64ModernRuntime/ultramodern/src/threadqueue.cpp:36
+```
+
+`scars_dump_running_queue()` added an unmasked 32-bit guest pointer (0x803xxxxx)
+to the RDRAM base instead of masking it into the window, so the *stall dump*
+dereferenced far outside the allocation. The sibling function had already been
+fixed for exactly this; this one was missed. Fixed, and the stall detector now
+only arms after the first RSP task so a healthy boot no longer triggers a dump at
+vis=120 (which is what made it reachable so often).
+
+Verified: 6/6 runs, no crashes, 239 audio tasks each.
+
+Still open (and unrelated to the pak): the game submits only 2-4 display lists
+after boot, so the picture stops updating. `fb_avg` in the status line is not a
+usable signal with RT64 (the RDP is HLE'd, so the N64 framebuffer in RDRAM is
+never written) - it reads 0 even when RT64 is presenting correctly.

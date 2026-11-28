@@ -326,7 +326,10 @@ void on_vi() {
         static unsigned long long last_rsp_here = 0;
         static bool stall_dumped = false;
         const unsigned long long rsp_now = rsp_tasks.load();
-        if (!stall_dumped && rsp_now == last_rsp_here) {
+        // Only arm once the game has actually produced RSP work: at vis=120 the
+        // counter is still zero on a perfectly healthy boot, and dumping then
+        // reported a stall that was not one.
+        if (!stall_dumped && rsp_now > 0 && rsp_now == last_rsp_here) {
             stall_dumped = true;
             scars_sched_dump_recent("rsp task counter stopped advancing");
         }
