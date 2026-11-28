@@ -411,7 +411,7 @@ void cmd_envmixer(uint32_t samples) {
     // target word is an open question, so the shift is exposed for A/B.
     static const bool ramp_enabled = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE_RAMP");
-        return value != nullptr && std::strcmp(value, "0") != 0;
+        return value == nullptr || std::strcmp(value, "0") != 0;
     }();
     static const int ramp_shift = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE_RAMP_SHIFT");
@@ -425,7 +425,7 @@ void cmd_envmixer(uint32_t samples) {
         return start + static_cast<int32_t>((static_cast<int64_t>(target - start) * index) /
                                             static_cast<int64_t>(samples));
     };
-    const int32_t left_target = g_engine.vol_target[0x2] >> ramp_shift;
+    const int32_t left_target = g_engine.vol_target[0x6] >> ramp_shift;
     const int32_t right_target = g_engine.vol_target[0x4] >> ramp_shift;
 
     for (uint32_t i = 0; i < samples; i++) {
