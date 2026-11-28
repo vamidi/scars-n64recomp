@@ -2374,3 +2374,82 @@ scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10).
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.
+
+---
+
+## Session 11 - 2026-11-26 - audio verification attempt against Project64
+
+### Goal
+
+Verify the HLE audio against a reference now that the game is playable.
+
+### No Project64 MCP
+
+The MCP debugger available here is **PCSX2** (PS2); there is no Project64 MCP
+server. Project64 can still be used as a *reference recorder*, not as a live
+debug target.
+
+### Method
+
+- `build/windows-x64-release/bin/wasapi_loopback.exe <seconds> out.wav` records
+  the default render device (shared-mode loopback).
+- `tools/audio_compare.py ref.wav ours.wav` aligns two 48 kHz recordings with a
+  12-bin chroma fingerprint (robust to gain/filter differences), then prints
+  level, per-band balance and tempo.
+
+### Measured result
+
+| Recording | RMS | 0-300 Hz | 1-3 kHz |
+|---|---|---|---|
+| Project64 (language select) | 0.028 | 68% | 5% |
+| our HLE device output | 0.078 | 12% | 53% |
+
+The Project64 capture is dominated by narrow bass peaks at **84/92 Hz** and does
+not resemble the game mix; our HLE matches the earlier reference recording from
+session 5 (0-300 Hz ~12%, HF/LF 0.312 vs 0.314). Chroma alignment only found
+edge/coincidental matches (no reliable same-passage overlap), because the two
+runs were not on the same screen/track.
+
+Conclusion: the Project64 loopback capture is **not a trustworthy reference**
+until its audio plugin is verified and both runs are on the same screen. The
+session-5 reference remains the better evidence for the HLE engine.
+
+### Better ways to verify (next)
+
+1. **Matched-screen recording**: put Project64 on a known screen (language
+   select or title) and keep it focused; record 30 s; then record our port on
+   the same screen (no input keeps it on language select) and compare with
+   `tools/audio_compare.py`. This requires the emulator's audio plugin to be
+   checked first (the 84/92 Hz capture suggests it may be outputting a hum or a
+   different stream).
+2. **Ground truth without an emulator**: run the ROM's real `aspMain` ucode on
+   the same ACMD list in an RSP interpreter (`D:\Personal\C++\Kyujo\src\rsp\rsp_cpu.c`),
+   then compare its samples directly with `audio_hle.cpp` for the same task.
+   This eliminates the audio plugin, device mixer and recording path, and is the
+   definitive engine comparison.
+
+### Tooling
+
+`tools/audio_compare.py` (new) and `wasapi_loopback.exe` (existing). Recordings
+were left under `build/windows-x64-release/bin/` (`ref_pj64*.wav`,
+`ref_scars*.wav`).
+
+---
+
+## HANDOVER - resume here (session 11 end)
+
+Working: boot, menus, cup select, race, audio, Controller Pak saving, scheduler.
+The cup Rumble Pak notice is fixed (session 10). Session 11 adds an audio
+comparison tool; the Project64 loopback reference is not yet usable.
+
+Open: audio verification (same-screen reference or RSP-interpreter ground
+truth); car-select tire offset (session 9, needs a reference frame); rare
+PI-DMA crash (session 8).
+
+**Do not re-open:** the Controller Pak detection chain (session 7), the
+scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), or the
+HLE audio tuning against the session-5 reference (session 11 explains why the
+new Project64 capture is not comparable).
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
+edited (commit there first, then the superproject); measure before fixing.
