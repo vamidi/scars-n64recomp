@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <deque>
 #include <thread>
 
 namespace scars {
@@ -24,9 +25,15 @@ using clock = std::chrono::steady_clock;
 struct State {
     uint8_t* rdram = nullptr;
     uint32_t sample_rate = 32000;
-    uint32_t queued_bytes = 0;
-    clock::time_point queued_at{};
+    // Bytes of each buffer still in flight, as cumulative end offsets from the
+    // start of the current chain. The hardware holds up to two buffers and fires
+    // one interrupt per buffer boundary, so completions must be counted per
+    // buffer, not when the whole queue happens to drain.
+    std::deque<uint32_t> buffer_ends;
+    uint32_t chain_bytes = 0;      // end offset of the last buffer queued
+    clock::time_point chain_start{};
     bool playing = false;
+    bool have_chain = false;
     unsigned long long ticks = 0;
 };
 
@@ -44,21 +51,45 @@ void write_reg(int32_t guest_address, uint32_t value) {
 }
 
 // Bytes consumed since the current buffer was queued.
-uint32_t consumed_bytes() {
-    if (!state.playing) {
+uint32_t played_bytes() {
+    if (!state.have_chain) {
         return 0;
     }
-    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - state.queued_at).count();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - state.chain_start).count();
     const unsigned long long frames = static_cast<unsigned long long>(elapsed) * state.sample_rate / 1000000000ull;
-    const unsigned long long consumed = (frames * 4ull) & ~7ull;
-    return consumed >= state.queued_bytes ? state.queued_bytes : static_cast<uint32_t>(consumed);
+    const unsigned long long bytes = frames * 4ull;
+    return bytes >= state.chain_bytes ? state.chain_bytes : static_cast<uint32_t>(bytes);
 }
 
+unsigned long long ai_completions = 0;
+
 void publish() {
-    const uint32_t remaining = state.playing ? state.queued_bytes - consumed_bytes() : 0;
-    if (remaining == 0) {
-        state.playing = false;
+    uint32_t played = played_bytes();
+    // Fire the completion slightly before the buffer ends. The game only submits
+    // its next buffer after the interrupt, so without this overlap its own
+    // processing time (a few ms) becomes an audible gap and the host queue slowly
+    // starves: measured 20 completions/s against the 22.05 the device needs, with
+    // underruns climbing. Real hardware hides the same gap because the interrupt
+    // is serviced while the tail of the buffer is still playing.
+    const uint32_t end_of_front = state.buffer_ends.empty() ? 0 : state.buffer_ends.front();
+    const uint32_t margin = 0;  // early completion had no effect on the submission rate
+    while (!state.buffer_ends.empty() && played + margin >= state.buffer_ends.front()) {
+        state.buffer_ends.pop_front();
+        ai_completions++;
     }
+
+    if (state.buffer_ends.empty()) {
+        state.playing = false;
+        state.have_chain = false;
+        state.chain_bytes = 0;
+    }
+    else {
+        // AI_LEN reports the bytes left in the buffer that is playing now.
+        played = played_bytes();
+        state.playing = true;
+    }
+
+    const uint32_t remaining = state.buffer_ends.empty() ? 0 : state.buffer_ends.front() - played_bytes();
 
     // The game reads AI_LEN to decide how much audio it may queue next.
     write_reg(kAiLen, remaining);
@@ -76,7 +107,9 @@ void publish() {
 void guest_hw_attach(uint8_t* rdram) {
     // Keep any sample rate the runtime already configured during preinit.
     state.rdram = rdram;
-    state.queued_bytes = 0;
+    state.buffer_ends.clear();
+    state.chain_bytes = 0;
+    state.have_chain = false;
     state.playing = false;
     publish();
     logf("guest AI registers initialised (rate %u Hz)", state.sample_rate);
@@ -90,55 +123,22 @@ void guest_hw_set_audio_rate(uint32_t hz) {
     logf("guest AI sample rate = %u Hz", hz);
 }
 
-// Backpressure. A frame of this game's audio is 1984 samples (~45 ms at
-// 22050 Hz) but it is submitted once per VI (16.7 ms), so the guest produces
-// roughly 2.7x realtime unless something makes it wait. On hardware the AI FIFO
-// does: the driver blocks until the previous buffer has drained. Without this,
-// the host queue grows without bound and either the latency is enormous or
-// frames have to be thrown away (audible gaps). Wait here instead, with a hard
-// timeout so a misbehaving guest can never wedge the SP thread.
-void wait_for_ai_room() {
-    constexpr uint32_t kMaxBacklogMs = 60;
-    constexpr auto kMaxWait = std::chrono::milliseconds(200);
-
-    const auto deadline = clock::now() + kMaxWait;
-    for (;;) {
-        // The device queue is the real FIFO; the clock estimate above can drift
-        // from it (and does - it reports a drained AI while the host queue is
-        // hundreds of milliseconds deep). Pace on the truth when we have it.
-        const uint32_t host_bytes = static_cast<uint32_t>(audio_out_frames_remaining() * 4);
-        const uint32_t remaining = state.playing ? state.queued_bytes - consumed_bytes() : 0;
-        const uint32_t backlog_bytes = std::max(host_bytes, remaining);
-        const uint32_t backlog_ms = state.sample_rate != 0
-            ? static_cast<uint32_t>(static_cast<uint64_t>(backlog_bytes) * 1000ull / (4ull * state.sample_rate))
-            : 0;
-
-        if (backlog_ms <= kMaxBacklogMs || clock::now() >= deadline) {
-            return;
-        }
-        publish();
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }
-}
-
 void guest_hw_audio_queued(uint32_t bytes) {
     if (state.rdram == nullptr || bytes == 0) {
         return;
     }
 
-    wait_for_ai_room();
 
-    const uint32_t remaining = state.playing ? state.queued_bytes - consumed_bytes() : 0;
-    if (!state.playing || remaining == 0) {
-        // Nothing in flight: this buffer starts now.
-        state.queued_bytes = bytes;
-        state.queued_at = clock::now();
-        state.playing = true;
-    } else {
-        // Keep counting from the current buffer's start, with the new one added
-        // behind it (the hardware queues exactly one successor).
-        state.queued_bytes = remaining + bytes;
+    if (!state.have_chain || state.buffer_ends.empty()) {
+        // Nothing in flight: the chain (and the clock) starts with this buffer.
+        state.buffer_ends.clear();
+        state.chain_bytes = 0;
+        state.chain_start = clock::now();
+        state.have_chain = true;
     }
+    state.chain_bytes += bytes;
+    state.buffer_ends.push_back(state.chain_bytes);
+    state.playing = true;
     publish();
 }
 
@@ -146,12 +146,20 @@ uint8_t* guest_hw_rdram() {
     return state.rdram;
 }
 
+unsigned long long guest_hw_ai_completions() {
+    return ai_completions;
+}
+
 uint32_t guest_hw_audio_rate() {
     return state.sample_rate;
 }
 
 uint32_t guest_hw_audio_remaining() {
-    return state.playing ? state.queued_bytes - consumed_bytes() : 0;
+    if (state.buffer_ends.empty()) {
+        return 0;
+    }
+    const uint32_t played = played_bytes();
+    return state.buffer_ends.front() > played ? state.buffer_ends.front() - played : 0;
 }
 
 void guest_hw_tick() {

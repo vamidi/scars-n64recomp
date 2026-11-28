@@ -1385,3 +1385,44 @@ Still open (and unrelated to the pak): the game submits only 2-4 display lists
 after boot, so the picture stops updating. `fb_avg` in the status line is not a
 usable signal with RT64 (the RDP is HLE'd, so the N64 framebuffer in RDRAM is
 never written) - it reads 0 even when RT64 is presenting correctly.
+
+### Update 10: graphics/audio halt - root cause was the audio backpressure sleep
+
+Thread dump at the moment graphics had stopped:
+
+```
+scars-thread-4: osAiSetNextBuffer -> audio_queue_samples -> guest_hw_audio_queued
+                -> wait_for_ai_room -> sleep_for
+scars-thread-3: osRecvMesg -> check_running_queue -> wait_for_resumed
+```
+
+The runtime runs exactly one guest thread at a time, so the audio backpressure
+added in session 5 (sleeping until the device queue drained) **stalled the whole
+emulated CPU**: the graphics thread never got to run again (3 display lists, then
+nothing), and audio eventually halted too.
+
+Root cause of needing backpressure at all: the AI completion event was fired once
+per retrace in `vi_thread_func`, but hardware fires it when a buffer finishes
+(~45 ms). That made the game submit a buffer every 16.7 ms while each is ~45 ms -
+about 2.7x realtime.
+
+Fixes, all in this commit:
+
+- `guest_hw` now models the AI as a **queue of buffer end offsets** and counts one
+  completion per buffer boundary (`guest_hw_ai_completions()`), with `AI_LEN`
+  reported from the front buffer.
+- `events.cpp` sends one AI event per completion, polled every 2 ms while waiting
+  for a retrace, and ticks the model on the same poll (2 ms accuracy instead of
+  one frame).
+- the guest-context sleep is **gone**; nothing blocks the emulated CPU.
+
+Measured after: no stalls across runs, framebuffer brightness (`fb_avg`) changes
+on every status line (9 -> 25 -> 22 -> 13 -> 20), audio runs continuously.
+
+Remaining, separate: the game submits exactly one audio buffer per 3 VIs
+(20/s) while a buffer is 1984 samples = 45.3 ms, so it produces ~0.9x realtime;
+measured throughput 19,840 frames/s against the 22,050 the device consumes, with
+underruns accumulating at ~13/s. Either the HLE engine's frame is ~10% short of
+what the ucode would produce (2205 samples would be 50 ms) or the game is meant
+to double-buffer and does not because our AI_LEN/event timing differs. That is
+the next audio item; it is audible as occasional gaps, not a halt.

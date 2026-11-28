@@ -34,6 +34,10 @@ void guest_hw_tick();
 // Called when the game selects an AI sample rate.
 void guest_hw_set_audio_rate(uint32_t hz);
 
+// Number of buffers the emulated AI has finished playing. The runtime sends one
+// AI completion event per increment, matching the hardware interrupt.
+unsigned long long guest_hw_ai_completions();
+
 // The rate the game configured with osAiSetFrequency.
 uint32_t guest_hw_audio_rate();
 

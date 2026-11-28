@@ -26,6 +26,18 @@ RspExitReason scarsAspMain(uint8_t* rdram, uint32_t ucode_addr);
 // most recent scheduling events (thread parks, wake-ups, message deliveries).
 void scars_sched_dump_recent(const char* why);
 
+// Bridge for the runtime's VI thread, which cannot include the game's headers.
+// Declared by ultramodern/src/events.cpp inside vi_thread_func.
+// Advances the emulated AI (registers + completion count) from the runtime's
+// 2 ms poll, so completions are accurate to 2 ms instead of a whole retrace.
+void scars_guest_hw_tick() {
+    scars::guest_hw_tick();
+}
+
+unsigned long long scars_guest_hw_ai_completions() {
+    return scars::guest_hw_ai_completions();
+}
+
 namespace scars {
 namespace {
 
@@ -360,10 +372,10 @@ void on_vi() {
             fb_avg = count != 0 ? static_cast<uint32_t>(sum / count) : 0;
         }
 
-        logf("status: vis=%llu gfx=%llu rsp=%llu audio=%llu ai_len=%u fb_avg=%u vi_origin=0x%08X vi_width=0x%X "
+        logf("status: vis=%llu gfx=%llu rsp=%llu audio=%llu ai_len=%u ai_done=%llu fb_avg=%u vi_origin=0x%08X vi_width=0x%X "
              "vi_status=0x%08X",
              index, gfx_tasks.load(), rsp_tasks.load(), audio_buffers.load(), guest_hw_audio_remaining(),
-             fb_avg, vi->VI_ORIGIN_REG, vi->VI_WIDTH_REG, vi->VI_STATUS_REG);
+             guest_hw_ai_completions(), fb_avg, vi->VI_ORIGIN_REG, vi->VI_WIDTH_REG, vi->VI_STATUS_REG);
         dump_queues();
     }
 }

@@ -143,6 +143,12 @@ void audio_out_queue(const int16_t* samples, size_t sample_count) {
         return;
     }
 
+    // Count drains: the device ran out of data between two frames, which is what
+    // a listener hears as a click or gap.
+    static uint64_t underruns = 0;
+    if (g_started && SDL_GetQueuedAudioSize(g_device) == 0) {
+        underruns++;
+    }
     SDL_QueueAudio(g_device, samples, static_cast<uint32_t>(sample_count * sizeof(int16_t)));
 
     // Throughput diagnostic: submitted frames per second should equal the
@@ -155,9 +161,10 @@ void audio_out_queue(const int16_t* samples, size_t sample_count) {
     const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_report_time).count();
     if (elapsed_ms >= 2000) {
         const double fps = (submitted_frames - last_report_frames) * 1000.0 / elapsed_ms;
-        logf("audio: throughput %.0f frames/s (device %d Hz), queued %zu ms",
+        logf("audio: throughput %.0f frames/s (device %d Hz), queued %zu ms, underruns %llu",
              fps, g_have.freq,
-             SDL_GetQueuedAudioSize(g_device) * 1000 / (kBytesPerFrame * g_have.freq));
+             SDL_GetQueuedAudioSize(g_device) * 1000 / (kBytesPerFrame * g_have.freq),
+             (unsigned long long)underruns);
         last_report_frames = submitted_frames;
         last_report_time = now;
     }
