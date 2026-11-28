@@ -2168,3 +2168,122 @@ scheduling ring printed in full, and `wait-resumed`/`resumed` trace lines.
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.
+
+---
+
+## Session 9 - 2026-11-26 - car-select tire offset: measured, not fixed
+
+### Symptom
+
+At the car-select screen (and the body-material menu reached from it) the two
+tires render as flat discs floating at the car's sides. The user reports their
+offset is wrong. The race scene's wheels are visibly 3D and attached.
+
+### Reproduced under control
+
+The auto-confirm hook needed Start at the title; with that, the sequence
+language -> title -> PLAYER SELECT -> body-material menu -> car select is
+reproducible. Screenshots and a display-list/RDRAM dump were taken at the
+body-material menu and at the race (`k25`/`dumpframe`/`race35` under
+`%TEMP%\scars-seq\`).
+
+### Measured
+
+The display list for the car-select/material frame is built at
+`0x3314F0`/`0x360C50` (two alternating buffers) and was dumped with the new
+environment hooks:
+
+```
+SCARS_DL_DUMP_AT=22000 SCARS_DL_DUMP_COUNT=2 SCARS_DUMP_RDRAM=22000
+```
+
+Decoding it needs RT64's actual matrix layout: `FixedMatrix` is **16 int16
+integer halves followed by 16 uint16 fractional halves**, and the halfword
+index is XORed with 1 when combining a cell. Reading it as 16 consecutive
+32-bit words (the first attempt) produces plausible-looking garbage. With the
+correct layout:
+
+- projection: `(1.811, 2.414, -1.020)` diagonal, standard perspective;
+- car root: translate `(-84,-51,0)`, then a yaw rotation
+  `[-0.208,0,-0.978; 0,1,0; 0.978,0,-0.208]`;
+- front wheels: `T=(+87,-23,44)` and `(-87,-23,44)`;
+- rear wheels: `T=(+94,-24,-65)` and `(-94,-24,-65)`;
+- every wheel is followed by a matrix equal to the **transpose of the car's
+  yaw** (a billboard/counter-rotation);
+- the body model at `0x290F28` has bbox `x[-64,64] y[-19,65] z[-112,103]`;
+- the car-select wheel model at `0x353090` is a **flat disc in the XY plane**
+  (`z == 0`, radius 40), i.e. a 2D wheel sprite;
+- the race's car uses the same ±87/±94 offsets but a different, visibly 3D
+  wheel model.
+
+### Ruled out (measured)
+
+| Hypothesis | Result |
+|---|---|
+| matrix data corrupted / wrong endianness | no: correct RT64 `FixedMatrix` decode gives a valid projection and rotations |
+| `guMtxCatF` argument order | translated code matches `res[i][j] = sum_k m[i][k]*n[k][j]` |
+| wheel translations asymmetric | no: ±87 (front) and ±94 (rear) are symmetric about the car root |
+| projection or camera broken | no: standard perspective; ±87 maps to the tires' screen positions |
+| counter-rotation moves the tires | identity-patching the four wheel matrices did **not** move them (the disc is circular, so orientation is invisible); the position comes from the translation |
+| race path shares the bug | no: race wheels are 3D and attached; car select uses a flat disc model |
+
+### Most likely cause / next step
+
+The car-select path selects the **flat 2D wheel sprite** (`0x353090`) while the
+race selects the **3D wheel model**. Two possibilities remain:
+
+1. the original car select intentionally uses the 2D wheel sprites, and the
+   offset is a sprite-position/LOD selection bug in the game code; or
+2. the car select should use the same 3D wheel model as the race, and a
+   model/part index is selecting the wrong entry.
+
+To decide, get a **reference frame of the car select from the real game**. A
+Project64 3.0 install exists at
+`C:\Program Files (x86)\Project64 3.0` with the ROM configured and a Controller
+Pak save at
+`Save\SCARS-088D8B9F67FB1640815AFAD4775A5C78\SCARS_Cont_1.mpk`. It can render
+the scene; driving it is the only manual part (the recomp auto-confirm hook
+cannot be used there).
+
+If the reference shows 3D wheels, find what chooses `0x353090` in the
+car-select display-list builder (the model/part table) and compare it with the
+race's wheel model address. If it shows 2D sprites, the offset is a sprite
+transform bug and the next measurement is the sprite's screen-space placement
+against the reference.
+
+### Tooling added (this session, uncommitted until the entry is committed)
+
+- `src/runtime/rt64_renderer.cpp`: `SCARS_DL_DUMP_AT=<ms>` +
+  `SCARS_DL_DUMP_COUNT=<n>` writes the next N display lists to
+  `dl_dump_<i>.bin` (with addresses/sizes logged); `SCARS_DUMP_RDRAM` already
+  exists.
+- `tools/parse_f3dex2_dl.py`: follows F3DEX2 `G_MTX`/`G_DL`/`G_VTX` and decodes
+  RT64's `FixedMatrix` layout (integer halves, fraction halves, xor-1 column).
+  Usage:
+  `python tools/parse_f3dex2_dl.py dl_dump_0.bin rdram_dump.bin 0x3314F0`.
+
+### Session 9 handover
+
+No behaviour change was committed for the tires; the port is still at the
+session-8 state plus diagnostics. Start the next block by capturing the
+Project64 car-select reference, then compare the wheel model address and
+placement. Do not modify RT64.
+
+---
+
+## HANDOVER - resume here (session 9 end)
+
+Working: boot, menus, car select, race, audio, Controller Pak read/write,
+scheduler fixed (sessions 7-8). `master` is at the session-8 fix; this session's
+diagnostics are in the working tree.
+
+Open: **car-select tire offset** (flat 2D wheel sprites at the car's sides;
+race wheels are 3D and correct). Measured data and the two candidate causes are
+above. The next concrete step is the Project64 reference frame, then the
+model/part selection comparison.
+
+**Do not re-open:** the pak detection chain, the scheduler stall, or the matrix
+decode (the fixed-layout findings above are the reference).
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
+edited (commit there first, then the superproject); measure before fixing.

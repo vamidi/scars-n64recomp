@@ -2,7 +2,9 @@
 #include "scars_log.h"
 
 #include <array>
+#include <chrono>
 #include <cstdio>
+#include <cstdlib>
 
 #ifdef _WIN32
 // dxcapi.h (pulled in by RT64's headers) derives from IUnknown; with
@@ -279,6 +281,45 @@ public:
         const uint32_t data_ptr = static_cast<uint32_t>(task->t.data_ptr) & 0x1FFFFFFFu;
         if (data_ptr == 0) {
             return;
+        }
+
+        // Diagnostic: SCARS_DL_DUMP_AT=<ms> writes the next few display lists,
+        // so a frame's command stream can be decoded offline without touching
+        // RT64. SCARS_DL_DUMP_COUNT selects how many (default 4).
+        {
+            static const long long dump_at = [] {
+                const char* value = std::getenv("SCARS_DL_DUMP_AT");
+                return value != nullptr ? std::atoll(value) : 0;
+            }();
+            static const int dump_count = [] {
+                const char* value = std::getenv("SCARS_DL_DUMP_COUNT");
+                return value != nullptr ? std::atoi(value) : 4;
+            }();
+            static const auto started = std::chrono::steady_clock::now();
+            static int remaining = -1;
+            if (dump_at > 0) {
+                if (remaining < 0) {
+                    const long long elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - started).count();
+                    if (elapsed >= dump_at) {
+                        remaining = dump_count;
+                    }
+                }
+                if (remaining > 0) {
+                    const int index = dump_count - remaining;
+                    remaining--;
+                    const uint32_t size = static_cast<uint32_t>(task->t.data_size);
+                    if (data_ptr + size <= 0x800000u) {
+                        char name[64];
+                        std::snprintf(name, sizeof(name), "dl_dump_%d.bin", index);
+                        if (FILE* file = std::fopen(name, "wb")) {
+                            std::fwrite(rdram_ + data_ptr, 1, size, file);
+                            std::fclose(file);
+                        }
+                    }
+                    logf("dumped display list %d: 0x%08X (size 0x%X)", index, data_ptr, size);
+                }
+            }
         }
 
         // Pick the GBI from the microcode in RDRAM. RT64 hashes the text and
