@@ -216,6 +216,15 @@ bool sdl_input_poll(int controller, uint16_t* buttons, float* x, float* y) {
         if ((elapsed % 1000) < 120) {
             *buttons |= kA;
         }
+        // Test hook: SCARS_AUTO_START_AT=<ms> sends one Start pulse. The title
+        // screen needs Start, which the A pulse cannot provide.
+        static const long long auto_start_at = [] {
+            const char* value = std::getenv("SCARS_AUTO_START_AT");
+            return value != nullptr ? std::atoll(value) : -1;
+        }();
+        if (auto_start_at >= 0 && elapsed >= auto_start_at && elapsed < auto_start_at + 200) {
+            *buttons |= kStart;
+        }
     }
 
     if (controller != 0) {

@@ -2287,3 +2287,90 @@ decode (the fixed-layout findings above are the reference).
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.
+
+---
+
+## Session 10 - 2026-11-26 - cup start asks for a Rumble Pak
+
+### Symptom
+
+After choosing a cup the game shows:
+
+```
+IF YOU WISH TO USE THE RUMBLE PAK
+PLEASE INSERT IT NOW
+DO NOT REMOVE RUMBLE PACK DURING GAME
+```
+
+and sits there. The save file is fine; this is the Controller Pak being
+mistaken for "not a rumble pak".
+
+### Cause
+
+The race-start rumble setup is the game's `FUN_80201ba4` (generated
+`funcs_0.c`, around `0x80201C7C`). It calls `osMotorInit(mq, pfs, channel)` and
+tests the return; a non-zero result displays the notice (error code `0x70`).
+The runtime's `osMotorInit`:
+
+```cpp
+if (device_info.connected_pak != Pak::RumblePak) return PFS_ERR_DEVICE;
+```
+
+and `sdl_device_info` correctly reports `Pak::ControllerPak` so the PFS layer
+works. A Controller Pak is therefore rejected as a rumble pak.
+
+### Fix (fork `4552ba1`)
+
+`osMotorInit` now accepts **either** `RumblePak` or `ControllerPak`: this port
+presents one emulated pak that serves both roles. Rumble output stays optional
+(`__osMotorAccess` calls the `set_rumble` callback if one is installed and is a
+no-op otherwise; none is wired in SDL today). The first eight calls are logged
+as `osMotorInit: channel=N pak=M -> ok`.
+
+Diagnostics:
+- `SCARS_FORCE_NO_RUMBLE=1` forces the old `PFS_ERR_DEVICE` return to A/B the
+  notice;
+- `SCARS_AUTO_START_AT=<ms>` is a new test hook that sends one Start pulse
+  (the title screen needs Start, which the A-only auto hook cannot provide).
+
+### Verification
+
+With the fix, a cold run still finds the save at boot
+(`channel probe -> status=1`, `pfs Checker -> 0`, `pfs FindFile -> 0`) and the
+auto path reached CUP SELECT and then a race. The auto path did not log an
+`osMotorInit` call, so it took a non-rumble route; the exact championship/cup
+path the user chose still needs a manual retest. The code path is
+`FUN_80201ba4` -> `osMotorInit`, and it now returns 0 for channel 0 instead of
+`PFS_ERR_DEVICE`.
+
+One `SCARS_FORCE_NO_RUMBLE` run also showed a **noise-corrupted title frame**
+(`PRESS START` readable over coloured static, all frames identical). That is
+not the rumble path (the game was still at the title) and is recorded as an
+observation; it did not reproduce in the subsequent normal runs.
+
+### Next
+
+1. Retest the cup with the fixed build. If the notice is gone, the runtime
+   change is sufficient.
+2. If it persists, instrument `FUN_80201ba4` (generated code, disposable) to
+   log the `osMotorInit` return per channel; ports 1-3 report `Device::None`
+   unless a gamepad is connected, and the game may check them too.
+3. Optional: wire `set_rumble` to `SDL_GameControllerRumble` so the emulated
+   pak actually rumbles.
+
+---
+
+## HANDOVER - resume here (session 10 end)
+
+Working: boot, menus, cup select, race, audio, Controller Pak saving, scheduler.
+Session 10 fixes the cup-start Rumble Pak notice by making the emulated
+Controller Pak rumble-capable in `osMotorInit`.
+
+Open: manual confirmation of the cup path; car-select tire offset (session 9,
+needs a reference frame); rare PI-DMA crash (session 8).
+
+**Do not re-open:** the Controller Pak detection chain (session 7), the
+scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10).
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
+edited (commit there first, then the superproject); measure before fixing.
