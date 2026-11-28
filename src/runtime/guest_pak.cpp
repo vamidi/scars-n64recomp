@@ -279,6 +279,17 @@ extern "C" void __osSiRawStartDma_recomp(uint8_t* rdram, recomp_context* ctx) {
     ctx->r2 = 0;
 }
 
+uint8_t* guest_pak_data() {
+    ensure_loaded();
+    return g_image.data();
+}
+
+void guest_pak_commit() {
+    ensure_loaded();
+    g_dirty = true;
+    flush();
+}
+
 bool guest_pak_enabled() {
     ensure_loaded();
     return pak_enabled();

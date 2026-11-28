@@ -5,6 +5,7 @@ add_executable(scars
     crash_handler.cpp
     guest_hw.cpp
     guest_pak.cpp
+    guest_pfs.cpp
     guest_mmio.cpp
     scars_game.cpp
     scars_log.cpp

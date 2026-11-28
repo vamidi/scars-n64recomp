@@ -1331,3 +1331,32 @@ Diagnostics kept: `SCARS_AUDIO_RATE_TEST=1` (device drain test),
 `tools/wasapi_loopback.cpp` (device capture).
 
 Next: Controller Pak.
+
+## Session 6 - Controller Pak file system implemented
+
+The pak-enabled black screen is gone: with the scheduler fixes from session 5, the
+game boots and runs with `SCARS_CONTROLLER_PAK=1` (verified 4 runs, ~240 audio
+tasks each). What remained was that every public PFS call returned
+`PFS_ERR_NOPACK`, so saving could never work.
+
+Implemented in `src/runtime/guest_pfs.cpp` (the librecomp stubs in
+`librecomp/src/pak.cpp` are removed - it now only carries a comment):
+
+- osPfsInitPak, osPfsChecker, osPfsNumFiles, osPfsFreeBlocks,
+  osPfsRepairId, osPfsAllocateFile, osPfsFindFile, osPfsReadWriteFile,
+  osPfsDeleteFile, osPfsFileState;
+- all ten run over the 32 KiB image owned by `guest_pak.cpp`, with a private
+  layout that leaves the low 4 KiB looking like the real one (ID sector, inode
+  tables) for the low-level `__osContRamRead/Write` paths:
+  `0x1000` header ("SCPF", version, file count), `0x1010` 16 x 40-byte entries
+  (company, game, name[16], ext[4], size, start, used), `0x1400` data area of
+  256-byte blocks with first-fit contiguous allocation;
+- allocation/delete/read-write go through `guest_pak_commit()`, so the image is
+  written straight back to `SCARS.pak`;
+- `guest_pak.cpp` now exposes `guest_pak_data()` / `guest_pak_commit()`.
+
+Status: builds and the game runs with the pak present, but nothing calls the API
+during boot - the game only touches the pak when the player saves. So the next
+step is to reach an in-game save and check the `controller pak:` log lines
+(allocate / delete / read-write) and that `SCARS.pak` grows. Until that is
+verified, `SCARS_CONTROLLER_PAK` stays opt-in.
