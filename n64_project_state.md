@@ -2541,20 +2541,81 @@ reimplemented.
 
 ---
 
-## HANDOVER - resume here (session 12 end)
+## Session 13 - 2026-11-29 - exact-ucode verdict; SETVOL/ENVMIXER evidence
+
+### Exact-ucode route: not usable yet
+
+The ROM boot ucode (`0x271AE0`, 0xD0 bytes) was disassembled: it DMAs the main
+`aspMain` (0xF80 bytes) into IMEM at `0x80`, DMAs `ucode_data` to DMEM 0, and
+jumps to the main entry. The generated `scarsAspMain` prologue already carries
+the `ra=0x1098 / a1=0x1064` shim, but starts at the main body without the boot's
+entry registers/state. A test patch that preloaded the first ACMD chunk and set
+`r30` did **not** complete; the task still stops in the DMA helper (and the
+generated prologue is build output, not a durable place to patch). Verdict:
+the exact route needs real boot/prologue integration in RSPRecomp/runtime, not
+a shim; it is not a quick path and the HLE remains the shipping engine.
+
+### SETVOL / ENVMIXER evidence from the interpreter
+
+A dev-only hook in the patched Kyujo interpreter dumped DMEM+registers at the
+ENVMIXER entry (IMEM `0xBB8`). With `t8 = 0x360`, the parameter block is:
+
+```
++0x0 0x5C0   +0x2 0xA00   +0x4 0x140
++0xA 0xB40   +0xC 0xC80   +0xE 0xDC0
+```
+
+Those are exactly `sample_ptr(0)` / `(0x440)` / `(0x580)` / `(0x6C0)` /
+`(0x800)` after the HLE's `+0x5C0` work-area base. So the HLE's **buffer
+selection is correct**; the missing part is the **volume table**.
+
+At task #5 the HLE's `SETVOL` slots are `05AA 05BC 0E48 0E75 7FFF`, and the
+second words are `0000FF8F` for slots 0/2 (pointer/state, not a scalar target).
+The real `SETVOL` handler (`0x130C`/`0x1328`) copies a **DMEM table** for the
+ramp; the HLE's scalar gains are only a fragment.
+
+### Implemented (opt-in) and measured
+
+`audio_hle.cpp` now stores the SETVOL second word and can interpolate the dry
+gains per sample (`SCARS_AUDIO_HLE_RAMP=1`, `..._RAMP_SHIFT`, default 16; off by
+default). Task #5 dry master, same real reference:
+
+| | left corr / RMS | right corr / RMS |
+|---|---|---|
+| baseline | 0.128 / 6109 | 0.187 / 4617 |
+| ramp, word1>>16 | 0.200 / 5181 | 0.222 / 4448 |
+| real | — / 2324 | — / 2324 |
+
+The ramp moves in the right direction but is **not** the ABI's table copy, so
+it stays opt-in.
+
+### Next
+
+Hook the true SETVOL handler entry (not `0x3A8`, which is a common copy
+routine) and follow its table pointer; implement the DMEM volume-table copy and
+feed those per-sample values to ENVMIXER. The dry-master correlation remains the
+regression gate.
+
+---
+
+## HANDOVER - resume here (session 13 end)
 
 Working: boot, menus, cup select, race, Controller Pak saving, scheduler, and
 HLE audio that is audibly plausible. The real-aspMain comparison proves the
-voice path (ADPCM/resample/ENVMIXER) is accurate and the final mix is not.
+saved voice buffers match (ADPCM/resample/ENVMIXER voice path) but the dry
+master and final mix do not.
 
-Open: decide whether to rebuild the final MIXER/INTERLEAVE/POLEF path against
-the interpreter reference; car-select tire offset (session 9, needs a reference
-frame); rare PI-DMA crash (session 8).
+Open: the SETVOL volume-table copy (hook the true handler entry, follow the
+table pointer, feed ENVMIXER) with dry-master correlation as the gate; then the
+MIXER ramp/POLEF. The exact-ucode runtime path is **not** viable without
+RSPRecomp boot/prologue integration (session 13). Also open: car-select tire
+offset (session 9, needs a reference frame); rare PI-DMA crash (session 8).
 
 **Do not re-open:** the Controller Pak detection chain (session 7), the
 scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), or the
 session-5 HLE tuning as if it were sample-accurate (session 12 supersedes it
-with the interpreter measurement).
+with the interpreter measurement). Do not retry the generated-aspMain boot shim
+without the boot-ucode integration (session 13).
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.

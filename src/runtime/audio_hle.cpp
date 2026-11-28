@@ -152,6 +152,10 @@ struct Engine {
 
     // SETVOL gains, indexed by the command's flag byte.
     int16_t vol[16] = {};
+    // SETVOL's second word is the target the ucode ramps towards; the first
+    // word's low half is the current value. Kept verbatim so the ENVMIXER can
+    // interpolate instead of stepping the gain at chunk boundaries.
+    int32_t vol_target[16] = {};
 
     // Resample phase carried between chunks of the same output buffer.
     double resample_phase = 0.0;
@@ -400,10 +404,34 @@ void cmd_envmixer(uint32_t samples) {
     int16_t* aux_left = sample_range(aux_left_addr, samples * 2) ? sample_ptr(aux_left_addr) : nullptr;
     int16_t* aux_right = sample_range(aux_right_addr, samples * 2) ? sample_ptr(aux_right_addr) : nullptr;
 
+    // SETVOL words are (current, target); the real ucode copies/ramps the
+    // target table over the chunk. Interpolate the same way. The scale of the
+    // target word is an open question, so the shift is exposed for A/B.
+    static const bool ramp_enabled = [] {
+        const char* value = std::getenv("SCARS_AUDIO_HLE_RAMP");
+        return value != nullptr && std::strcmp(value, "0") != 0;
+    }();
+    static const int ramp_shift = [] {
+        const char* value = std::getenv("SCARS_AUDIO_HLE_RAMP_SHIFT");
+        const int parsed = value != nullptr ? std::atoi(value) : 16;
+        return (parsed >= 0 && parsed < 32) ? parsed : 16;
+    }();
+    const auto ramp = [samples](int32_t start, int32_t target, uint32_t index) -> int32_t {
+        if (samples == 0) {
+            return start;
+        }
+        return start + static_cast<int32_t>((static_cast<int64_t>(target - start) * index) /
+                                            static_cast<int64_t>(samples));
+    };
+    const int32_t left_target = g_engine.vol_target[0x2] >> ramp_shift;
+    const int32_t right_target = g_engine.vol_target[0x4] >> ramp_shift;
+
     for (uint32_t i = 0; i < samples; i++) {
         const int32_t sample = source[i];
-        left[i] = clamp16(left[i] + ((sample * left_gain) >> 15));
-        right[i] = clamp16(right[i] + ((sample * right_gain) >> 15));
+        const int32_t left_now = ramp_enabled ? ramp(left_gain, left_target, i) : left_gain;
+        const int32_t right_now = ramp_enabled ? ramp(right_gain, right_target, i) : right_gain;
+        left[i] = clamp16(left[i] + ((sample * left_now) >> 15));
+        right[i] = clamp16(right[i] + ((sample * right_now) >> 15));
         if (aux_gain != 0) {
             if (aux_left != nullptr) {
                 aux_left[i] = clamp16(aux_left[i] + ((sample * aux_gain) >> 15));
@@ -558,9 +586,12 @@ void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, Chu
             }
             break;
 
-        case 0x09: // SETVOL
-            g_engine.vol[flags & 0xFu] = static_cast<int16_t>(w0 & 0xFFFFu);
+        case 0x09: { // SETVOL: word0 low = current volume, word1 = target
+            const uint32_t slot = flags & 0xFu;
+            g_engine.vol[slot] = static_cast<int16_t>(w0 & 0xFFFFu);
+            g_engine.vol_target[slot] = static_cast<int32_t>(w1);
             break;
+        }
 
         case 0x0A: // ADPCM source / loop setup
             break;
@@ -738,6 +769,12 @@ RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
              static_cast<uint16_t>(g_engine.vol[4]), static_cast<uint16_t>(g_engine.vol[5]),
              static_cast<uint16_t>(g_engine.vol[6]), static_cast<uint16_t>(g_engine.vol[7]),
              static_cast<uint16_t>(g_engine.vol[8]));
+        logf("audio task #%llu targets: %08X %08X %08X %08X %08X %08X %08X %08X %08X",
+             g_engine.tasks, static_cast<uint32_t>(g_engine.vol_target[0]),
+             static_cast<uint32_t>(g_engine.vol_target[1]), static_cast<uint32_t>(g_engine.vol_target[2]),
+             static_cast<uint32_t>(g_engine.vol_target[3]), static_cast<uint32_t>(g_engine.vol_target[4]),
+             static_cast<uint32_t>(g_engine.vol_target[5]), static_cast<uint32_t>(g_engine.vol_target[6]),
+             static_cast<uint32_t>(g_engine.vol_target[7]), static_cast<uint32_t>(g_engine.vol_target[8]));
     }
 
     g_engine.in = 0;
