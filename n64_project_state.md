@@ -2642,24 +2642,70 @@ met, correlation is the remaining gate.
 
 ---
 
-## HANDOVER - resume here (session 13 end)
+## Session 14 - boot capture; recompiled path needs the boot+main image
+
+### Captured boot/main-entry state
+
+A hook at IMEM `0x80` (main entry) in the working interpreter gives the state
+the ROM boot leaves:
+
+```
+r1=0x0FC0  r2=0x271BB0 (ucode)  r3=0x0F7F  r5=0  r31=0x0034
+DMEM 0x000: ucode_data / handler table
+DMEM 0x380: zero
+DMEM 0xFC0: OSTask
+```
+
+The boot DMAs the main text to **IMEM 0x80** and `ucode_data` to DMEM 0. The
+runtime already copies `ucode_data` and the OSTask; it does not load the main
+text or establish the entry registers. The generated function's registers are
+locals, so `run_task` alone cannot set them; a generated prologue initialization
+(or running the boot) is required.
+
+### Recompiled comparison
+
+Test patch: set `r2=ucode`, `r3=0xF7F` in the generated prologue and subtract
+0x80 from the handler-table entries. Result: the recompiled path still crashes
+in `DO_DMA_READ`. A direct-branch experiment (`-0x80` on every target) produced
+undefined labels `L_0FB4`, `L_0FA8`, etc.
+
+Reason: the main ucode **branches into the boot text** (e.g. `0x34`), but the
+generated `aspMain` contains only the main image. The boot (`0x0..0xD0`) and
+main (`0x80..`) are one IMEM image, and the handler table is 0x80 above the
+generated labels. A global `-0x80` is wrong for the prologue's link targets;
+the correct fix is to generate the **combined boot+main text image** (or run
+the boot) and use a base-aware handler-table mapping.
+
+### Comparison result
+
+| route | result |
+|---|---|
+| Kyujo interpreter (boot + main, full IMEM/DMEM) | completes, 121,249 steps |
+| generated `scarsAspMain` (main only) | crashes at the first DMA |
+
+The exact-ucode route is still the right way to avoid the MIXER approximation,
+but it needs the combined boot+main image and correct base plumbing, not a
+`run_task`-only state setup. The HLE remains the default.
+
+---
+
+## HANDOVER - resume here (session 14 end)
 
 Working: boot, menus, cup select, race, Controller Pak saving, scheduler, and
 HLE audio that is audibly plausible. The real-aspMain comparison proves the
 saved voice buffers match (ADPCM/resample/ENVMIXER voice path) but the dry
 master and final mix do not.
 
-Open: the SETVOL volume-table copy (hook the true handler entry, follow the
-table pointer, feed ENVMIXER) with dry-master correlation as the gate; then the
-MIXER ramp/POLEF. The exact-ucode runtime path is **not** viable without
-RSPRecomp boot/prologue integration (session 13). Also open: car-select tire
-offset (session 9, needs a reference frame); rare PI-DMA crash (session 8).
+Open: the MIXER/INTERLEAVE **0.2 correlation** (level is matched); the exact-
+ucode route needs a combined boot+main IMEM image and a base-aware handler
+table (session 14). Also open: car-select tire offset (session 9, needs a
+reference frame); rare PI-DMA crash (session 8).
 
 **Do not re-open:** the Controller Pak detection chain (session 7), the
 scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), or the
 session-5 HLE tuning as if it were sample-accurate (session 12 supersedes it
 with the interpreter measurement). Do not retry the generated-aspMain boot shim
-without the boot-ucode integration (session 13).
+without the combined boot+main image (session 14).
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.
