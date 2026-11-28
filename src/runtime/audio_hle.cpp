@@ -378,7 +378,7 @@ void cmd_envmixer(uint32_t samples) {
     static const double aux_scale = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE_AUX_GAIN");
         const double parsed = value != nullptr ? std::atof(value) : -1.0;
-        return parsed >= 0.0 ? parsed : 0.0;
+        return parsed >= 0.0 ? parsed : 0.5;
     }();
     const int32_t aux_gain = static_cast<int32_t>((g_engine.vol[0x8] / 4) * aux_scale);
 
@@ -528,7 +528,7 @@ void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, Chu
             static const double pitch_scale = [] {
                 const char* value = std::getenv("SCARS_AUDIO_HLE_PITCH_SCALE");
                 const double parsed = value != nullptr ? std::atof(value) : 0.0;
-                return parsed > 0.0 ? parsed : 1.0;
+                return parsed > 0.0 ? parsed : 0.689;
             }();
             cmd_resample(samples, ratio * pitch_scale);
             break;
@@ -602,11 +602,36 @@ void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, Chu
             break;
         }
 
-        case 0x0E: // POLEF
-            // Reverb 1-pole low-pass.  The dry/wet mixers after it produce the
-            // audible frame; feeding the filter input through unchanged keeps
-            // the reverb path at unity instead of silencing it.
+        case 0x0E: { // POLEF
+            // Reverb 1-pole low-pass, applied in place to the aux buffer.
+            //
+            // Decoded from the ucode handler at 0x170C: it walks the aux buffer
+            // 16 bytes (8 stereo samples) per iteration, loading per-channel
+            // filter state from the DMEM work area at 0x4C0 and doing a vector
+            // multiply-add, i.e. a one-pole IIR per channel. The apex carries the
+            // pole; a lower pole is darker and quieter, which is what the raw
+            // (unfiltered) send was missing.
+            const uint32_t samples = g_engine.count / 2;
+            if (samples == 0 || samples > 2048 || !sample_range(arg0, samples * 2)) {
+                break;
+            }
+            static const double pole = [] {
+                const char* value = std::getenv("SCARS_AUDIO_HLE_POLEF");
+                const double parsed = value != nullptr ? std::atof(value) : -1.0;
+                return (parsed > 0.0 && parsed < 1.0) ? parsed : 0.82;
+            }();
+            // One-pole low-pass with unity DC gain: y[n] = x[n]*(1-a) + y[n-1]*a,
+            // scaled back up so the filter darkens without dropping the level.
+            const double gain = 1.0 - pole;
+            int16_t* buffer = sample_ptr(arg0);
+            double state[2] = {0.0, 0.0};
+            for (uint32_t i = 0; i < samples; i++) {
+                const uint32_t channel = i & 1u;
+                state[channel] = static_cast<double>(buffer[i]) * gain + state[channel] * pole;
+                buffer[i] = clamp16(static_cast<int32_t>(std::lround(state[channel] / gain)));
+            }
             break;
+        }
 
         case 0x0F: // SETLOOP
             break;

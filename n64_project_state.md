@@ -1278,3 +1278,28 @@ The remaining HF excess is the HLE engine itself (ADPCM decode / no DAC
 filtering); part of the gap may also be the reference recording's own
 analogue/emulator filtering, so this is now diminishing returns rather than a
 defect.
+
+### Update 7: POLEF implemented from the ucode; pitch 0.689 confirmed by spectrum
+
+Decoded the real POLEF handler at `0x170C` in the aspMain blob: command length 7
+words, then a per-16-bytes loop that loads per-channel filter state from the DMEM
+work area at `0x4C0`, does an 8-lane vector multiply-add, stores back, and
+advances the output pointer by 8 stereo samples. That is a one-pole IIR per
+channel, which the engine had stubbed out entirely.
+
+Implemented it as `y[n] = x[n]*(1-a) + y[n-1]*a` with unity DC gain restored, pole
+0.82 by default (`SCARS_AUDIO_HLE_POLEF` overrides). The reverb return is back on
+at 0.5.
+
+Measured, with pitch scale 0.689 and POLEF on: **HF(>4 kHz)/LF = 0.312** against
+**0.314** for a recording of the real game - the spectral balance now matches,
+where the un-scaled pitch gave 0.466. That independently confirms the pitch scale
+the ear preferred: the game's pitch word is relative to a 32 kHz font rate, so at
+a 22050 AI the correct factor is 22050/32000 = 0.689.
+
+Remaining: overall level is ~37% above the reference (RMS 2559 vs 1870), and
+`SCARS_AUDIO_HLE_AUX_GAIN` is unreliable because the send gain is derived from
+`vol[0x8]`, which is zero in passages that do not set it - so the same scale
+produces different reverb levels depending on the music. Fixing that properly
+means scaling the aux contribution rather than the gain, or taking the send level
+from the POLEF command's own coefficients.
