@@ -34,6 +34,9 @@ void guest_hw_tick();
 // Called when the game selects an AI sample rate.
 void guest_hw_set_audio_rate(uint32_t hz);
 
+// The rate the game configured with osAiSetFrequency.
+uint32_t guest_hw_audio_rate();
+
 // Bytes the guest would read back from AI_LEN right now.
 uint32_t guest_hw_audio_remaining();
 

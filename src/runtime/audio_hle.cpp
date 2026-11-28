@@ -51,6 +51,7 @@
 // therefore honours SAVEBUFF literally and never touches output_buff.
 
 #include "audio_hle.h"
+#include "guest_hw.h"
 #include "scars_log.h"
 
 #include <ultramodern/ultramodern.hpp>
@@ -481,7 +482,19 @@ void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, Chu
             const uint32_t integer = (w0 >> 16) & 0xFFu;
             const uint32_t fraction = w0 & 0xFFFFu;
             const double ratio = static_cast<double>(integer) + static_cast<double>(fraction) / 65536.0;
-            cmd_resample(samples, ratio);
+            // Pitch scale is an open question: the tempo is verified correct
+            // against a reference recording but the perceived pitch is not, and
+            // the objective measures disagree (they were taken over different
+            // passages, so they cannot be compared directly). Exposed as an
+            // environment override so it can be A/B'd by ear in seconds instead
+            // of requiring a rebuild: 0.689 = 22050/32000, the sound-font rate
+            // hypothesis; 1.0 = the game's pitch word used verbatim.
+            static const double pitch_scale = [] {
+                const char* value = std::getenv("SCARS_AUDIO_HLE_PITCH_SCALE");
+                const double parsed = value != nullptr ? std::atof(value) : 0.0;
+                return parsed > 0.0 ? parsed : 1.0;
+            }();
+            cmd_resample(samples, ratio * pitch_scale);
             break;
         }
 

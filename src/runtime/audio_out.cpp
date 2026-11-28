@@ -118,6 +118,17 @@ void audio_out_queue(const int16_t* samples, size_t sample_count) {
         return;
     }
 
+    // An underrun is what choppy audio sounds like: the device ran out of data
+    // between two frames and played silence for a while.
+    static uint64_t underruns = 0;
+    static uint64_t frames_queued = 0;
+    if (SDL_GetQueuedAudioSize(g_device) == 0) {
+        underruns++;
+        if ((underruns % 20) == 1) {
+            logf("audio: underrun #%llu (device queue was empty)", (unsigned long long)underruns);
+        }
+    }
+
     const int bytes = static_cast<int>(sample_count * sizeof(int16_t));
     if (SDL_AudioStreamPut(g_stream, samples, bytes) != 0) {
         return;
@@ -141,9 +152,12 @@ void audio_out_queue(const int16_t* samples, size_t sample_count) {
             logf("audio: first frame queued (%d bytes at %d Hz)", got, g_have.freq);
         }
         queued_frames++;
-        if ((queued_frames % 480) == 0) {
-            logf("audio: queued %zu ms, %llu dropped", SDL_GetQueuedAudioSize(g_device) * 1000 / (kBytesPerFrame * g_have.freq),
-                 (unsigned long long)dropped_frames);
+        frames_queued++;
+        if ((queued_frames % 120) == 0) {
+            logf("audio: queued %zu ms, %llu dropped, %llu underruns (%llu frames)",
+                 SDL_GetQueuedAudioSize(g_device) * 1000 / (kBytesPerFrame * g_have.freq),
+                 (unsigned long long)dropped_frames, (unsigned long long)underruns,
+                 (unsigned long long)frames_queued);
         }
     }
 #else

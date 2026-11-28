@@ -159,8 +159,33 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
     return &trace_ucode;
 }
 
+namespace {
+// SCARS_AUDIO_CAPTURE=1 writes exactly what the HLE engine produced, plus the
+// per-frame sample counts, so frame boundaries can be analysed offline.
+void capture_audio(const int16_t* samples, size_t sample_count) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("SCARS_AUDIO_CAPTURE");
+        return value != nullptr && std::strcmp(value, "0") != 0;
+    }();
+    if (!enabled || samples == nullptr) {
+        return;
+    }
+    static FILE* pcm = std::fopen("audio_capture.pcm", "wb");
+    static FILE* sizes = std::fopen("audio_capture.sizes", "w");
+    if (pcm != nullptr) {
+        std::fwrite(samples, sizeof(int16_t), sample_count, pcm);
+        std::fflush(pcm);
+    }
+    if (sizes != nullptr) {
+        std::fprintf(sizes, "%zu\n", sample_count);
+        std::fflush(sizes);
+    }
+}
+} // namespace
+
 void audio_queue_samples(int16_t* samples, size_t sample_count) {
     guest_hw_audio_queued(static_cast<uint32_t>(sample_count * sizeof(int16_t)));
+    capture_audio(samples, sample_count);
     audio_out_queue(samples, sample_count);
     const unsigned long long index = audio_buffers.fetch_add(1) + 1;
     audio_bytes.fetch_add(sample_count * sizeof(int16_t));

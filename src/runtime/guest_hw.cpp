@@ -146,6 +146,10 @@ uint8_t* guest_hw_rdram() {
     return state.rdram;
 }
 
+uint32_t guest_hw_audio_rate() {
+    return state.sample_rate;
+}
+
 uint32_t guest_hw_audio_remaining() {
     return state.playing ? state.queued_bytes - consumed_bytes() : 0;
 }
