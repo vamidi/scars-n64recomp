@@ -1623,3 +1623,32 @@ Traced the whole path with logs at each layer, using the user's screenshot
 Measured after all three: a 28 s run makes **zero** `osPfsIsPlug` calls and no
 "no pak" dialog; the game proceeds (`fb_avg` 9 -> 28 -> 16 -> 13 -> 17, `vis=720`).
 The file API still has no calls because no save has been attempted yet.
+
+### Update 18: the pak-path crash was our own pointer arithmetic
+
+`osPfsIsPlug` crashed the process (`0xc0000005` in `osPfsIsPlug_recomp`,
+guest_pak.cpp:299) right after "osPfsIsPlug called (call 1, pak enabled=1)".
+
+Cause: `MEM_B(offset, reg)` expands to
+
+```c
+*(int8_t*)(rdram + ((((reg) + (offset)) ^ 3) - 0xFFFFFFFF80000000))
+```
+
+which only works when `reg` is a **sign-extended 64-bit** guest address
+(`0xFFFFFFFF802B8730`). We passed a value truncated to 32 bits (`0x802B8730`), so
+the subtraction underflowed and the pointer went far outside the allocation. The
+same truncation is why the *earlier* version wrote the pattern to the wrong byte
+while the readback looked consistent.
+
+Fixed by doing the swap explicitly on a masked offset:
+
+```cpp
+rdram[((pattern & 0x1FFFFFFFu) ^ 3u)] = present ? 0x1 : 0x0;
+```
+
+and by rejecting pattern pointers outside the 8 MiB RDRAM window before touching
+them.
+
+Verified: 3/3 runs, **0 crashes**, `osPfsIsPlug: mq=0x803E3300
+pattern=0x802B8730 -> 1`, game proceeds (`vis=960`, `fb_avg` 20/13/8).

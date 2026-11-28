@@ -276,21 +276,31 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
     (void) rdram;
     // Address form: MEM_B below needs the guest address, not a host pointer.
     const uint32_t pattern = _arg<1, uint32_t>(rdram, ctx);
-    if (pattern == 0) {
+    const uint32_t mq_raw = _arg<0, uint32_t>(rdram, ctx);
+
+    // Only touch guest memory that is actually inside the RDRAM window. A caller
+    // passing a stale or non-RDRAM pointer used to take the process down here.
+    constexpr uint32_t kRdramSize = 0x800000;
+    const uint32_t pattern_offset = pattern & 0x1FFFFFFFu;
+    if (pattern == 0 || pattern_offset >= kRdramSize) {
+        logf("osPfsIsPlug: rejecting out-of-range pattern pointer 0x%08X (mq=0x%08X)", pattern, mq_raw);
         ctx->r2 = 0;
         return;
     }
+
     // Guest memory is word-swapped: a byte written through a raw pointer lands at
     // address^3, which is why the game kept reading "no pak" even though this
     // function reported one. MEM_B applies the swap.
-    if (pak_enabled()) {
+    const bool present = pak_enabled();
+    if (present) {
         ensure_loaded();
-        MEM_B(0, pattern) = 0x1; // controller port 1
-    } else {
-        MEM_B(0, pattern) = 0x0;
     }
-    logf("osPfsIsPlug detail: mq=0x%08X pattern=0x%08X wrote=0x%02X readback=0x%02X",
-         (uint32_t)_arg<0, uint32_t>(rdram, ctx), pattern, MEM_B(0, pattern), MEM_B(0, pattern));
+    // Guest bytes live at (address & 0x1FFFFFFF) ^ 3 in the RDRAM buffer. Doing
+    // this explicitly avoids MEM_B's requirement for a sign-extended 64-bit
+    // guest address; passing a truncated 32-bit one sent the pointer wild.
+    rdram[((pattern & 0x1FFFFFFFu) ^ 3u)] = present ? 0x1 : 0x0;
+    logf("osPfsIsPlug: mq=0x%08X pattern=0x%08X -> %d", mq_raw, pattern, present ? 1 : 0);
+
     // libultra's osPfsIsPlug performs an SI transfer and posts its completion to
     // the queue it was handed (a0), not to the registered SI event queue. Posting
     // through the event path left the caller blocked on its own queue, which
