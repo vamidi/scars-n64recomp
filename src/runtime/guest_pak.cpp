@@ -298,7 +298,11 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
     // Guest bytes live at (address & 0x1FFFFFFF) ^ 3 in the RDRAM buffer. Doing
     // this explicitly avoids MEM_B's requirement for a sign-extended 64-bit
     // guest address; passing a truncated 32-bit one sent the pointer wild.
-    rdram[((pattern & 0x1FFFFFFFu) ^ 3u)] = present ? 0x1 : 0x0;
+    // Bit per controller, set when that port has a pak. Verified with an
+    // all-ports experiment (0x0F): the game still reported "no pak", so it does
+    // not consume this pattern - it must read the controller status through the
+    // SI/PIF path instead (see N64_PROJECT_STATE.md).
+    rdram[((pattern & 0x1FFFFFFFu) ^ 3u)] = present ? 0x01u : 0x00u;
     logf("osPfsIsPlug: mq=0x%08X pattern=0x%08X -> %d", mq_raw, pattern, present ? 1 : 0);
 
     // libultra's osPfsIsPlug performs an SI transfer and posts its completion to
@@ -315,8 +319,16 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" void __osSiRawStartDma_recomp(uint8_t* rdram, recomp_context* ctx) {
-    (void) rdram;
-    (void) ctx;
+    const uint32_t direction = _arg<0, uint32_t>(rdram, ctx); // 0 = read, 1 = write
+    const uint32_t address = _arg<1, uint32_t>(rdram, ctx);
+    static int logged = 0;
+    if (logged++ < 24) {
+        const uint32_t offset = address & 0x1FFFFFFFu;
+        const uint8_t status = offset < 0x800000 ? rdram[(offset ^ 3u)] : 0;
+        const uint8_t cmd = offset + 2 < 0x800000 ? rdram[((offset + 2) ^ 3u)] : 0;
+        logf("__osSiRawStartDma: %s pifram=0x%08X status=0x%02X cmd=0x%02X",
+             direction ? "write" : "read", address, status, cmd);
+    }
     ultramodern::send_si_message();
     ctx->r2 = 0;
 }

@@ -1652,3 +1652,23 @@ them.
 
 Verified: 3/3 runs, **0 crashes**, `osPfsIsPlug: mq=0x803E3300
 pattern=0x802B8730 -> 1`, game proceeds (`vis=960`, `fb_avg` 20/13/8).
+
+### Update 19: the game ignores osPfsIsPlug's pattern entirely
+
+With the write verified correct (`pattern=0x802B8730 -> 1`, masked^3 addressing),
+and then with **all four port bits set (0x0F)** as an experiment, the game still
+shows "NO CONTROLLER PAK IN CONTROLLER 1". So it never consumes that pattern.
+
+Also observed in the same runs:
+
+- `osPfsIsPlug` is called 4x, `osPfsInitPak` never.
+- `__osSiRawStartDma` is never called (instrumented with direction/status/cmd).
+- `cont init data` reports `pak=2 status=1` for port 0 (the runtime side is right).
+
+So the game decides pak presence from a path that neither `osContInit` (runtime
+status) nor `osPfsIsPlug` (our HLE) feeds: most likely it polls the SI registers
+directly (PIF status response) - the runtime's `__osSiRawStartDma` is a stub that
+only posts a completion message and fills nothing.
+
+Next step: implement the PIF response for the controller-status command in the
+SI path so `CONT_CARD_ON` is present in the response bytes, then re-test.
