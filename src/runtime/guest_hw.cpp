@@ -29,11 +29,9 @@ struct State {
     // start of the current chain. The hardware holds up to two buffers and fires
     // one interrupt per buffer boundary, so completions must be counted per
     // buffer, not when the whole queue happens to drain.
-    std::deque<uint32_t> buffer_ends;
-    uint32_t chain_bytes = 0;      // end offset of the last buffer queued
-    clock::time_point chain_start{};
+    std::deque<uint32_t> buffer_ends;  // cumulative end offsets of queued buffers
+    uint32_t queued_total = 0;         // end offset of the most recently queued buffer
     bool playing = false;
-    bool have_chain = false;
     unsigned long long ticks = 0;
 };
 
@@ -51,14 +49,13 @@ void write_reg(int32_t guest_address, uint32_t value) {
 }
 
 // Bytes consumed since the current buffer was queued.
+// Bytes actually played, taken from the host queue rather than a wall clock. The
+// wall-clock model started counting when the guest submitted the buffer, which is
+// before the device begins playing it, so AI_LEN reached zero while audio was
+// still queued and the guest submitted into a gap.
 uint32_t played_bytes() {
-    if (!state.have_chain) {
-        return 0;
-    }
-    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - state.chain_start).count();
-    const unsigned long long frames = static_cast<unsigned long long>(elapsed) * state.sample_rate / 1000000000ull;
-    const unsigned long long bytes = frames * 4ull;
-    return bytes >= state.chain_bytes ? state.chain_bytes : static_cast<uint32_t>(bytes);
+    const uint32_t device_bytes = static_cast<uint32_t>(audio_out_frames_remaining() * 4ull);
+    return state.queued_total > device_bytes ? state.queued_total - device_bytes : 0;
 }
 
 unsigned long long ai_completions = 0;
@@ -71,21 +68,16 @@ void publish() {
     // starves: measured 20 completions/s against the 22.05 the device needs, with
     // underruns climbing. Real hardware hides the same gap because the interrupt
     // is serviced while the tail of the buffer is still playing.
-    const uint32_t end_of_front = state.buffer_ends.empty() ? 0 : state.buffer_ends.front();
-    const uint32_t margin = 0;  // early completion had no effect on the submission rate
-    while (!state.buffer_ends.empty() && played + margin >= state.buffer_ends.front()) {
+    while (!state.buffer_ends.empty() && played >= state.buffer_ends.front()) {
         state.buffer_ends.pop_front();
         ai_completions++;
     }
 
     if (state.buffer_ends.empty()) {
         state.playing = false;
-        state.have_chain = false;
-        state.chain_bytes = 0;
+        state.queued_total = 0;
     }
     else {
-        // AI_LEN reports the bytes left in the buffer that is playing now.
-        played = played_bytes();
         state.playing = true;
     }
 
@@ -108,8 +100,7 @@ void guest_hw_attach(uint8_t* rdram) {
     // Keep any sample rate the runtime already configured during preinit.
     state.rdram = rdram;
     state.buffer_ends.clear();
-    state.chain_bytes = 0;
-    state.have_chain = false;
+    state.queued_total = 0;
     state.playing = false;
     publish();
     logf("guest AI registers initialised (rate %u Hz)", state.sample_rate);
@@ -129,12 +120,8 @@ void guest_hw_audio_queued(uint32_t bytes) {
     }
 
 
-    if (!state.have_chain || state.buffer_ends.empty()) {
-        // Nothing in flight: the chain (and the clock) starts with this buffer.
-        state.buffer_ends.clear();
-        state.chain_bytes = 0;
-        state.chain_start = clock::now();
-        state.have_chain = true;
+    if (state.buffer_ends.empty()) {
+        state.queued_total = 0;
     }
     static const bool trace_queue = [] {
         const char* value = std::getenv("SCARS_AUDIO_PACING");
@@ -147,8 +134,8 @@ void guest_hw_audio_queued(uint32_t bytes) {
                         n, bytes, state.buffer_ends.size(), guest_hw_audio_remaining(), state.sample_rate);
         }
     }
-    state.chain_bytes += bytes;
-    state.buffer_ends.push_back(state.chain_bytes);
+    state.queued_total += bytes;
+    state.buffer_ends.push_back(state.queued_total);
     state.playing = true;
     publish();
 }

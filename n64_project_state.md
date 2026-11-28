@@ -1456,3 +1456,36 @@ therefore left at 1.0 (correct pitch) and remains as an override.
 Next step for this: trace the device queue depth over time and drive the
 completion/AI_LEN from the real device queue instead of a wall clock, so the
 guest submits while the previous buffer is still playing.
+
+### Update 12: AI completion now tracks real device playback - gaps gone
+
+`guest_hw` no longer estimates playback with a wall clock. Bytes played are
+derived from the host queue:
+
+```
+played_bytes() = queued_total - (audio_out_frames_remaining() * 4)
+```
+
+so a buffer only counts as finished once the device has actually played it, and
+`AI_LEN` reports what is really left. That makes the guest submit its next buffer
+while the previous one is still playing - the overlap the wall-clock model could
+never provide (in-flight was 0 at every submission before).
+
+One deadlock had to be fixed with it: the output device was primed with 120 ms
+before unpausing, but the guest now legitimately waits for the device to play
+before submitting again, so priming could never complete. Priming is now 40 ms,
+below a single 45 ms buffer.
+
+Measured over a 32 s run (and repeated):
+
+| | before | now |
+|---|---|---|
+| frames submitted | 19,840/s (0.90x) | 21,300-23,000/s (1.0x) |
+| host queue depth | 44 ms, always draining | 65-190 ms, stable |
+| frames dropped (cap) | - | **0** |
+| underruns | climbing continuously | plateau (103) after priming |
+| boots | 3 of 5 hung early | 5 of 5 booted |
+
+Cost: ~100-190 ms of output latency, the price of the overlap. Buildup is
+self-limiting (the completion only fires when the queue drains to the oldest
+buffer), so it settles instead of creeping to the drop cap.

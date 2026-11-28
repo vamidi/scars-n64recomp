@@ -31,7 +31,7 @@ namespace {
 
 constexpr size_t kBytesPerFrame = 2 * sizeof(int16_t);
 constexpr uint32_t kMaxQueuedMs = 250;   // hard ceiling, drops if exceeded
-constexpr uint32_t kPrimeMs = 120;       // buffer this much before unpausing
+constexpr uint32_t kPrimeMs = 40;        // less than one 45 ms buffer: the guest now waits for the device to play before submitting, so a 120 ms prime would deadlock
 
 std::mutex g_lock;
 SDL_AudioDeviceID g_device = 0;
