@@ -1213,3 +1213,42 @@ reasons:
 Measured after both: 0 dropped frames over 25 s, one audio frame per ~45 ms
 (`rsp=589` at `vis=1440`), device open at 48 kHz, no crashes. HLE audio is now
 the default; `SCARS_AUDIO_HLE=0` selects the silent tracing stub.
+
+### Update 5: the "choppy / weird pitch" is hard clipping, not a pitch error
+
+Measured, not guessed:
+
+- **Tempo is correct.** Beat period 2.090 s in both the port and a reference
+  recording, identical to the sample.
+- **Pitch is essentially correct.** Measuring how far spectral peaks sit from
+  the semitone grid gives +13 cents (A440), i.e. in tune, not transposed. The
+  earlier "1.46x too high" reading came from a spectral *centroid* comparison
+  against a reference clip that later turned out to be a different passage
+  (rhythm envelope correlation 0.246), so it was invalid. The speculative
+  pitch scale (0.689) was reverted; `SCARS_AUDIO_HLE_PITCH_SCALE` stays as an
+  override.
+- **16% of frames were garbage**: 64 of 80 frames had zero discontinuity
+  outliers, a handful had 100-400. Correlating captured frames with per-task
+  logs (`SCARS_AUDIO_HLE_DEBUG=1`, which prints command count, unknown-opcode
+  count and the opcode sequence) showed 0 unknown opcodes in 274 tasks - no
+  command desync - and every bad frame peaked at 32767/30000+. They are
+  **hard-clipped**, not corrupt.
+- **The clipping is the reverb return.** POLEF is stubbed, so the aux send is
+  mixed back unfiltered and unattenuated. Measured over ~220 frames:
+
+  | aux return | clipped frames | median peak | p90 |
+  |---|---|---|---|
+  | 1.0 (raw) | 12.3% | 27628 | - |
+  | 0.5 | 0% | 15358 | 21133 |
+  | 0.25 | 0% | 9652 | 13970 |
+  | 0 (dry only) | 0% | 6020 | - |
+
+  Default is now 0.5 (`SCARS_AUDIO_HLE_AUX_GAIN` overrides). Verified after the
+  change: 269 frames, 0 clipped, median peak 16270, p90 22763.
+
+Still open: POLEF itself (real 1-pole reverb), SETVOL ramping, ADPCM loop
+points. Implementing POLEF properly would let the return go back to full level
+without clipping.
+
+Tooling added for this: `SCARS_AUDIO_CAPTURE=1` writes the exact PCM plus
+per-frame sizes; `SCARS_AUDIO_HLE_DEBUG=1` logs each task's opcode sequence.

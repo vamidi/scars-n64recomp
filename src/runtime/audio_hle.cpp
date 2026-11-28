@@ -355,7 +355,17 @@ void cmd_envmixer(uint32_t samples) {
                              : (g_engine.vol[0x6] != 0 ? g_engine.vol[0x6] : 0);
     // The aux pair is the reverb send.  POLEF is stubbed, so apply a fixed
     // return loss here instead of the unwritten filter's attenuation.
-    const int32_t aux_gain = g_engine.vol[0x8] / 4;
+    // Reverb return level. POLEF (the reverb 1-pole filter) is not implemented,
+    // so the send is both unfiltered and unattenuated; at the raw gain the mix
+    // clipped on 12% of frames (peaks pinned at 32767, audible as harsh bursts).
+    // Half the raw send keeps the reverb while leaving headroom: measured 0
+    // clipped frames over 220, median peak ~15400, p90 ~21100.
+    static const double aux_scale = [] {
+        const char* value = std::getenv("SCARS_AUDIO_HLE_AUX_GAIN");
+        const double parsed = value != nullptr ? std::atof(value) : -1.0;
+        return parsed >= 0.0 ? parsed : 0.5;
+    }();
+    const int32_t aux_gain = static_cast<int32_t>((g_engine.vol[0x8] / 4) * aux_scale);
 
     // The main SETBUFF's out address is 0x440 + voice offset; the matching
     // right channel is 0x140 bytes further and the aux sends sit at the
@@ -422,6 +432,8 @@ void cmd_interleave(uint32_t samples, uint32_t in_l, uint32_t in_r, uint32_t out
 struct ChunkStats {
     unsigned long long commands = 0;
     unsigned long long voicemixes = 0;
+    unsigned long long unknown = 0;   // opcodes outside 0x00..0x0F
+    char sequence[128] = {};          // first opcodes, for desync detection
 };
 
 void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, ChunkStats& stats) {
@@ -435,6 +447,15 @@ void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, Chu
         const uint32_t arg0 = w0 & 0x00FFFFFFu;
         const uint32_t flags = (w0 >> 16) & 0xFFu;
         stats.commands++;
+        if (stats.commands <= 32) {
+            const size_t used = std::strlen(stats.sequence);
+            if (used + 4 < sizeof(stats.sequence)) {
+                std::snprintf(stats.sequence + used, sizeof(stats.sequence) - used, "%02X ", opcode);
+            }
+        }
+        if (opcode > 0x0Fu) {
+            stats.unknown++;
+        }
 
         switch (opcode) {
         case 0x00: // SPNOOP
@@ -633,6 +654,15 @@ RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
 
     ChunkStats stats;
     process_acmd(rdram, task->t.data_ptr, task->t.data_size, stats);
+
+    static const bool debug_tasks = [] {
+        const char* value = std::getenv("SCARS_AUDIO_HLE_DEBUG");
+        return value != nullptr && std::strcmp(value, "0") != 0;
+    }();
+    if (debug_tasks) {
+        logf("audio HLE frame %llu: cmds=%llu unknown=%llu peak=%d ops=%s",
+             g_engine.tasks, stats.commands, stats.unknown, g_engine.peak, stats.sequence);
+    }
 
     if (g_engine.tasks <= 8) {
         logf("audio HLE task #%llu: %llu commands, %llu voice mixes, %llu int16 written, peak=%d",
