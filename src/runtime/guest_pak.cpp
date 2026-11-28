@@ -281,11 +281,14 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
     } else {
         *pattern = 0x0;
     }
-    // libultra's osPfsIsPlug performs an SI transfer and posts the completion to
-    // the queue it was handed. Without that message the caller waits, retries and
-    // concludes there is no usable pak - which is exactly what the log showed
-    // (four probes and never an osPfsInitPak).
-    ultramodern::send_si_message();
+    // libultra's osPfsIsPlug performs an SI transfer and posts its completion to
+    // the queue it was handed (a0), not to the registered SI event queue. Posting
+    // through the event path left the caller blocked on its own queue, which
+    // froze the game at ~2 s whenever a pak was reported.
+    PTR(OSMesgQueue) mq = _arg<0, PTR(OSMesgQueue)>(rdram, ctx);
+    if (mq != NULLPTR) {
+        ultramodern::enqueue_external_message(mq, 0, false, false);
+    }
     ctx->r2 = 0;
 }
 

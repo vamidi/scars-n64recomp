@@ -1517,3 +1517,24 @@ Open question: why those two lists fault. Their fault address masks to a low
 offset, so the likely cause is a branch into a region RT64 cannot address (e.g.
 the cartridge ROM alias the runtime maps at guest 0xB0000000), not a wild game
 pointer. Skipping them is safe but means those frames are not drawn.
+
+### Update 14: the pak made the game freeze - osPfsIsPlug posted to the wrong queue
+
+Symptom: with `SCARS_CONTROLLER_PAK=1` the game froze at `vis=120` (one status
+line, nothing drawn); with the pak off it ran to `vis=960` with the framebuffer
+cycling. So the *pak path* blocked the game, not the renderer.
+
+Cause: libultra's `osPfsIsPlug(mq, pattern)` performs an SI transfer and posts the
+completion to the queue it was handed. Our implementation returned the pattern but
+posted nothing to that queue (it used the runtime's SI event path, which reaches a
+different queue), so the caller blocked on its own queue waiting for a completion
+message that never came.
+
+Fixed: `osPfsIsPlug` now enqueues the completion to `mq` (arg 0).
+
+Verified with the pak enabled: `fb_avg` cycles 9 -> 31 -> 15 -> 13 -> 17 -> 24 and
+settles at 24, `vis=1440`, 562 audio tasks - identical to pak-off.
+
+Note: in a 25 s run the game never called `osPfsIsPlug` or opened the pak image at
+all, so it only touches the pak when the player reaches a save/options flow. The
+file system itself remains unverified until a save is attempted.

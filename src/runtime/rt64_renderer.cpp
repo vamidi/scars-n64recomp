@@ -29,6 +29,18 @@ namespace {
 // modify, so the call is guarded: a corrupt list costs one frame and a log line
 // instead of a crash.
 #if defined(_MSC_VER)
+static LONG CALLBACK guard_filter(EXCEPTION_POINTERS* info) {
+    if (info != nullptr && info->ExceptionRecord != nullptr &&
+        info->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        info->ExceptionRecord->NumberParameters >= 2) {
+        scars::logf("RT64 display list fault: access %s at 0x%llX (dl start 0x%X)",
+                    info->ExceptionRecord->ExceptionInformation[0] ? "write" : "read",
+                    static_cast<unsigned long long>(info->ExceptionRecord->ExceptionInformation[1]),
+                    static_cast<unsigned>(reinterpret_cast<uintptr_t>(info->ExceptionRecord->ExceptionAddress)));
+    }
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 static bool guarded_process_display_lists(RT64::Application* app, uint8_t* rdram, uint32_t start, uint32_t end) {
     scars::scars_guard_active = true;
     __try {
@@ -36,7 +48,7 @@ static bool guarded_process_display_lists(RT64::Application* app, uint8_t* rdram
         scars::scars_guard_active = false;
         return true;
     }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+    __except (guard_filter(GetExceptionInformation())) {
         scars::scars_guard_active = false;
         return false;
     }
