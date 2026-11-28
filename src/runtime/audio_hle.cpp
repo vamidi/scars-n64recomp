@@ -675,6 +675,45 @@ bool audio_hle_ready() {
     return true;
 }
 
+static void dump_blob(const char* name, const void* data, size_t size) {
+    if (FILE* file = std::fopen(name, "wb")) {
+        std::fwrite(data, 1, size, file);
+        std::fclose(file);
+    }
+}
+
+// Diagnostic: SCARS_DUMP_AUDIO_TASK=<n> captures task n (OSTask, ucode text and
+// data, ACMD list, RDRAM before/after the HLE run) so the real aspMain ucode can
+// be run on the exact same task in an RSP interpreter and compared.
+static void dump_audio_task(uint8_t* rdram, const OSTask* task, unsigned long long number) {
+    const uint32_t ucode = static_cast<uint32_t>(task->t.ucode) & 0x1FFFFFFFu;
+    const uint32_t ucode_data = static_cast<uint32_t>(task->t.ucode_data) & 0x1FFFFFFFu;
+    const uint32_t data = static_cast<uint32_t>(task->t.data_ptr) & 0x1FFFFFFFu;
+    if (ucode + 0x1000 <= 0x800000u) {
+        dump_blob("audio_ucode.bin", rdram + ucode, 0x1000);
+    }
+    if (ucode_data + task->t.ucode_data_size <= 0x800000u) {
+        dump_blob("audio_ucode_data.bin", rdram + ucode_data, task->t.ucode_data_size);
+    }
+    if (data + task->t.data_size <= 0x800000u) {
+        dump_blob("audio_acmd.bin", rdram + data, task->t.data_size);
+    }
+    dump_blob("audio_dmem.bin", dmem, kDmemBytes);
+    dump_blob("audio_rdram_before.bin", rdram, 0x800000);
+    if (FILE* file = std::fopen("audio_task.txt", "w")) {
+        std::fprintf(file,
+                     "number=%llu\n"
+                     "type=%u\nucode=0x%08X\nucode_size=0x%X\nucode_data=0x%08X\nucode_data_size=0x%X\n"
+                     "data_ptr=0x%08X\ndata_size=0x%X\noutput_buff=0x%08X\noutput_buff_size=0x%X\n",
+                     number, task->t.type, static_cast<uint32_t>(task->t.ucode), task->t.ucode_size,
+                     static_cast<uint32_t>(task->t.ucode_data), task->t.ucode_data_size,
+                     static_cast<uint32_t>(task->t.data_ptr), task->t.data_size,
+                     static_cast<uint32_t>(task->t.output_buff), task->t.output_buff_size);
+        std::fclose(file);
+    }
+    logf("dumped audio task #%llu (acmd 0x%08X size 0x%X)", number, data, task->t.data_size);
+}
+
 RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
     (void) ucode_addr;
 
@@ -683,6 +722,15 @@ RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
 
     if (task->t.data_ptr == 0 || task->t.data_size == 0 || task->t.data_size > 0x10000) {
         return RspExitReason::Broke;
+    }
+
+    static const unsigned long long dump_task = [] {
+        const char* value = std::getenv("SCARS_DUMP_AUDIO_TASK");
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ull;
+    }();
+    const bool dump_now = dump_task != 0 && g_engine.tasks == dump_task;
+    if (dump_now) {
+        dump_audio_task(rdram, task, g_engine.tasks);
     }
 
     g_engine.in = 0;
@@ -694,6 +742,9 @@ RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
 
     ChunkStats stats;
     process_acmd(rdram, task->t.data_ptr, task->t.data_size, stats);
+    if (dump_now) {
+        dump_blob("audio_rdram_hle.bin", rdram, 0x800000);
+    }
 
     static const bool debug_tasks = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE_DEBUG");

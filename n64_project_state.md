@@ -2436,20 +2436,89 @@ were left under `build/windows-x64-release/bin/` (`ref_pj64*.wav`,
 
 ---
 
-## HANDOVER - resume here (session 11 end)
+## Session 12 - 2026-11-26 - audio ground truth: real aspMain on the same task
 
-Working: boot, menus, cup select, race, audio, Controller Pak saving, scheduler.
-The cup Rumble Pak notice is fixed (session 10). Session 11 adds an audio
-comparison tool; the Project64 loopback reference is not yet usable.
+### Goal
 
-Open: audio verification (same-screen reference or RSP-interpreter ground
-truth); car-select tire offset (session 9, needs a reference frame); rare
-PI-DMA crash (session 8).
+The user chose the RSP-interpreter ground truth over a Project64 reference.
+Run the ROM's real `aspMain` on one captured audio task and compare it with the
+HLE engine sample for sample.
+
+### Capture
+
+`SCARS_DUMP_AUDIO_TASK=<n>` (new, `audio_hle.cpp`) writes, at the entry of task
+`n` and again after `process_acmd`: the 4 KiB DMEM, the 8 MiB RDRAM before and
+after the HLE task, the ACMD list, and the OSTask fields. Task #5:
+
+```
+type=2  ucode_boot=0x00271AE0 (0xD0)  ucode=0x00271BB0 (0x1000)
+ucode_data=0x002ADA28 (0x2C0)         data_ptr=0x00026900 (0x1A00)
+```
+
+### Interpreter
+
+`tools/rsp_verify/` runs Kyujo's RSP interpreter (`rsp_cpu.c`, GPL-3.0, dev
+tool only, not linked into `scars.exe`) on that task. It loads
+`OSTask::ucode_boot` into IMEM at PC `0x04001000`; the boot DMAs the main
+`aspMain` from RDRAM and jumps to it. Kyujo lacks five instructions aspMain
+uses, added in a local dev copy only: `LBV`/`SBV` (op 0), `LLV`/`SLV` (op 2),
+and `VSUBC` (vector op 21). The task then reaches BREAK in **121,249
+instructions**.
+
+### Measured result (task #5)
+
+| buffer | HLE vs real |
+|---|---|
+| voice buffers `0x465A0`..`0x484A0` | correlation **0.99**, level within 1% |
+| final mix `0x3A980`..`0x3B880`, default aux | correlation **0.19-0.33**, HLE ~2x RMS |
+| final mix with `SCARS_AUDIO_HLE_AUX_GAIN=0` | correlation **~0.0**, RMS 2700 vs 3026 |
+
+The **ADPCM decode, resampler and per-voice ENVMIXER are verified**: the saved
+voice buffers match almost exactly. The **final MIXER / INTERLEAVE / POLEF
+path is not**: muting the reverb send fixes the level but not the waveform, so
+the dry master mix itself differs in content/phase. The session-5
+recording-based spectral match was therefore a coarse check, not proof of
+sample accuracy.
+
+### Why this matters
+
+The HLE sounds plausible but is not a faithful reproduction of the hardware
+mix. The interpreter now gives an exact per-task reference to fix it.
+
+### Next (decision)
+
+1. **Fix the final mix** (recommended if sample fidelity matters): decode the
+   real `ENVMIXER` (ABI handler `0x1B38`), `MIXER` (`0x1E24`) and `POLEF`
+   (`0x170C`) semantics from the ucode and replace the HLE approximations; use
+   the interpreter output as the regression target. Start with the dry MIXER,
+   since muting aux still leaves the dry waveform wrong.
+2. Or accept the audible result and move to the car-select tire offset
+   (session 9) / the rare PI-DMA crash (session 8).
+
+### Tooling
+
+- `tools/rsp_verify/{main.c,platform.h,README.md}` (our harness; the patched
+  GPL interpreter stays in `build/rsp_verify/`, untracked).
+- `build/windows-x64-release/bin/rsp_verify.exe`, `rsp_rdram.bin`,
+  `verify_task5_{hle,real,hle_aux0}.wav`.
+- `tools/audio_compare.py` (session 11) remains for device recordings.
+
+---
+
+## HANDOVER - resume here (session 12 end)
+
+Working: boot, menus, cup select, race, Controller Pak saving, scheduler, and
+HLE audio that is audibly plausible. The real-aspMain comparison proves the
+voice path (ADPCM/resample/ENVMIXER) is accurate and the final mix is not.
+
+Open: decide whether to rebuild the final MIXER/INTERLEAVE/POLEF path against
+the interpreter reference; car-select tire offset (session 9, needs a reference
+frame); rare PI-DMA crash (session 8).
 
 **Do not re-open:** the Controller Pak detection chain (session 7), the
 scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), or the
-HLE audio tuning against the session-5 reference (session 11 explains why the
-new Project64 capture is not comparable).
+session-5 HLE tuning as if it were sample-accurate (session 12 supersedes it
+with the interpreter measurement).
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.
