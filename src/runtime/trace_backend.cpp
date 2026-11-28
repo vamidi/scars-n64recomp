@@ -358,6 +358,25 @@ void dump_queues() {
 } // namespace
 
 void on_vi() {
+    // SCARS_DUMP_RDRAM=<milliseconds>: write RDRAM to rdram_dump.bin once, so a
+    // screen's text/tables can be searched without a disassembler.
+    {
+        static const long long at_ms = [] {
+            const char* value = std::getenv("SCARS_DUMP_RDRAM");
+            return value != nullptr ? std::atoll(value) : 0;
+        }();
+        static bool dumped = false;
+        if (at_ms > 0 && !dumped && vis.load() * 1000ull / 60 >= static_cast<unsigned long long>(at_ms)) {
+            dumped = true;
+            if (uint8_t* rdram = guest_hw_rdram()) {
+                if (FILE* file = std::fopen("rdram_dump.bin", "wb")) {
+                    std::fwrite(rdram, 1, 0x800000, file);
+                    std::fclose(file);
+                    logf("dumped RDRAM to rdram_dump.bin at vis=%llu", vis.load());
+                }
+            }
+        }
+    }
     guest_hw_tick();
     const unsigned long long index = vis.fetch_add(1) + 1;
     log_throttled("vi", 5, "VI #%llu", index);

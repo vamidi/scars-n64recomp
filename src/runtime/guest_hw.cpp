@@ -1,4 +1,5 @@
 #include "guest_hw.h"
+#include "guest_pak.h"
 #include "audio_out.h"
 #include "scars_log.h"
 
@@ -185,12 +186,27 @@ static void si_watch() {
     }
 }
 
+// Diagnostic: hold the game's "pak present" flag at 1 every frame. If the no-pak
+// screen disappears, that flag is the gate and the probe result is being lost.
+static void force_pak_flag() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("SCARS_FORCE_PAK_FLAG");
+        return value != nullptr && value[0] != '0';
+    }();
+    if (!enabled || state.rdram == nullptr || !guest_pak_enabled()) {
+        return;
+    }
+    constexpr uint32_t kFlag = 0x80316188u;
+    state.rdram[((kFlag & 0x1FFFFFFFu) ^ 3u)] = 0x01u;
+}
+
 void guest_hw_tick() {
     if (state.rdram == nullptr) {
         return;
     }
     state.ticks++;
     si_watch();
+    force_pak_flag();
     publish();
 }
 

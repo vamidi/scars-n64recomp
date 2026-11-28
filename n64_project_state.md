@@ -1725,3 +1725,51 @@ elsewhere, and never `osPfsInitPak`).
 Next: find the function that renders that message and what it tests; the string is
 not plain ASCII in the ROM, so it needs an xref pass or a runtime dump of the
 message table.
+
+### Update 22: full call chain traced; where it stops
+
+Traced from the main loop into the pak subsystem:
+
+```
+FUN_802012f0 (main loop)
+    v0 = *(0x80316188)                    ; "pak present" flag
+    if (v0 == 0) FUN_80214b88()           ; pak menu / "no pak" screen
+    ...
+    if (*(int16*)0x8038D850 != 0) FUN_80215f08()   ; probe
+```
+
+`FUN_80215f08`:
+```c
+*(0x80316188) = 1;                       ; optimistic present
+osRecvMesg(mq, NULL, OS_MESG_BLOCK);
+osPfsIsPlug(mq, sp + 0x20);              ; our HLE writes bit 0
+if ((MEM_BU(sp,0x20) & 1) == 0) {        ; -> detection condition
+    *(0x80316188) = 0;                   ; absent
+    ...
+}
+```
+
+Ruled out by measurement this session:
+
+- pattern write: correct (`0x802B8730 -> 1`, verified with the guest's own masking)
+- all-ports (0x0F) and inverted (0x00=present) conventions: no change
+- forcing `0x80316188 = 1` at probe time and every VI frame: no change
+- `__osPfsSelectBank` / `__osPfsRWInode` / `__osCheckId` / `__osPackRequestData`:
+  none are called at runtime (instrumented)
+- `osPfsFindFile` / `AllocateFile` / `RepairId` / `FreeBlocks` / `DeleteFile`:
+  call sites exist in the ROM but never execute
+- the message text is not in RDRAM as ASCII (bitmap font), so a string search
+  cannot locate it
+
+So the screen is produced by `FUN_80214b88` (the pak menu) without any file-system
+call: the game decides the pak is unusable purely from state it maintains itself
+after the probe, and the flag alone is not the gate (forcing it changed nothing).
+
+New diagnostics available: `SCARS_DUMP_RDRAM=<ms>` (RDRAM snapshot),
+`SCARS_SI_WATCH=1`, `SCARS_FORCE_PAK_FLAG=1`, controller API logging, PFS result
+logging.
+
+Next step needs a debugger, not more reading: set a watchpoint on the flag and on
+the pattern stack slot to see exactly which store clears them, or patch
+`FUN_80214b88` to log its entry condition. Both require editing generated code or
+single-stepping, which is the remaining work.

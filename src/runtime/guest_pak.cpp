@@ -195,6 +195,7 @@ extern "C" void __osContRamWrite_recomp(uint8_t* rdram, recomp_context* ctx) {
 // The pak has a single bank; the call exists to switch between the two 16 KiB
 // halves of a 32 KiB device and the game's own code drives it.
 extern "C" void __osPfsSelectBank_recomp(uint8_t* rdram, recomp_context* ctx) {
+    { static int n = 0; if (n++ < 8) { logf("pak low: SelectBank call %d", n); } }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
@@ -207,6 +208,7 @@ extern "C" void __osPfsSelectBank_recomp(uint8_t* rdram, recomp_context* ctx) {
 // s32 __osCheckId(OSPfs *pfs): the game's contpfs code validates the header it
 // reads through __osContRamRead; nothing extra to check here.
 extern "C" void __osCheckId_recomp(uint8_t* rdram, recomp_context* ctx) {
+    { static int n = 0; if (n++ < 8) { logf("pak low: CheckId call %d", n); } }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
@@ -220,6 +222,7 @@ extern "C" void __osCheckId_recomp(uint8_t* rdram, recomp_context* ctx) {
 // One 256-byte inode page. Writing mirrors it into the mirror inode table, which
 // is what libultra does so a half-written update can be recovered.
 extern "C" void __osPfsRWInode_recomp(uint8_t* rdram, recomp_context* ctx) {
+    { static int n = 0; if (n++ < 8) { logf("pak low: RWInode call %d", n); } }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
@@ -252,6 +255,7 @@ extern "C" void __osPfsRWInode_recomp(uint8_t* rdram, recomp_context* ctx) {
 // Builds the 56-byte SI request block that __osContRamRead/Write would send.
 // Unused here: the storage layer answers directly, so nothing consumes it.
 extern "C" void __osPackRequestData_recomp(uint8_t* rdram, recomp_context* ctx) {
+    { static int n = 0; if (n++ < 8) { logf("pak low: PackRequestData call %d", n); } }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
