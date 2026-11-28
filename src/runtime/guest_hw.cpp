@@ -160,11 +160,37 @@ uint32_t guest_hw_audio_remaining() {
     return state.buffer_ends.front() > played ? state.buffer_ends.front() - played : 0;
 }
 
+// Diagnostic: the SI register block is plain memory in our mapping. If the game
+// drives the PIF itself, these registers change; if they never do, pak detection
+// uses some other path.
+static void si_watch() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("SCARS_SI_WATCH");
+        return value != nullptr && value[0] != '0';
+    }();
+    if (!enabled || state.rdram == nullptr) {
+        return;
+    }
+    static uint32_t last_dram = 0, last_pif = 0, last_status = 0;
+    const auto read = [](uint32_t addr) {
+        const size_t off = rdram_offset(static_cast<int32_t>(addr));
+        return *reinterpret_cast<const uint32_t*>(state.rdram + off);
+    };
+    const uint32_t dram = read(0xA4800000);
+    const uint32_t pif = read(0xA4800010);
+    const uint32_t status = read(0xA4800018);
+    if (dram != last_dram || pif != last_pif || status != last_status) {
+        logf("SI regs: dram=0x%08X pif=0x%08X status=0x%08X", dram, pif, status);
+        last_dram = dram; last_pif = pif; last_status = status;
+    }
+}
+
 void guest_hw_tick() {
     if (state.rdram == nullptr) {
         return;
     }
     state.ticks++;
+    si_watch();
     publish();
 }
 

@@ -1672,3 +1672,28 @@ only posts a completion message and fills nothing.
 
 Next step: implement the PIF response for the controller-status command in the
 SI path so `CONT_CARD_ON` is present in the response bytes, then re-test.
+
+### Update 20: pak detection - what the game does NOT use (all ruled out by measurement)
+
+Instrumented every candidate path in one build:
+
+| Path | Observed |
+|---|---|
+| `osContInit` status | `port=0 device=1 pak=2 status=1` (correct) |
+| `osContStartReadData` | called (pads work) |
+| `osPfsIsPlug` | called 4x, pattern write verified, returns success |
+| `__osSiRawStartDma` | never called |
+| SI registers 0xA48000xx | **never written** (`SCARS_SI_WATCH=1` watch: 0 changes) |
+| `osContStartQuery` / `osContGetQuery` | never called |
+| `osPfsInitPak` and all other PFS calls | never called |
+
+Pattern conventions tested: `0x01` (libultra semantics), `0x0F` (all ports), and
+the inverse (`0x00` = present). The "NO CONTROLLER PAK IN CONTROLLER 1" message is
+unchanged in all three, so **the game does not consume `osPfsIsPlug`'s pattern**.
+
+Conclusion: a PIF/SI responder would not help - the game never drives the PIF. Its
+"no pak" decision comes from a path not yet identified; the next step is to locate
+the code that displays that message (the string is not plain ASCII in the ROM, so
+it needs a code/xref pass rather than a string search).
+
+Note: the game offers "CONTINUE WITHOUT SAVE", so this blocks saving only.

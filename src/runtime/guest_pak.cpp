@@ -302,6 +302,9 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
     // all-ports experiment (0x0F): the game still reported "no pak", so it does
     // not consume this pattern - it must read the controller status through the
     // SI/PIF path instead (see N64_PROJECT_STATE.md).
+    // libultra builds this pattern with a SET bit meaning "pak present". Tested
+    // both conventions (0x01, 0x0F, and the inverse): the game's "NO CONTROLLER
+    // PAK" message is unchanged, so it does not consume this value at all.
     rdram[((pattern & 0x1FFFFFFFu) ^ 3u)] = present ? 0x01u : 0x00u;
     logf("osPfsIsPlug: mq=0x%08X pattern=0x%08X -> %d", mq_raw, pattern, present ? 1 : 0);
 
