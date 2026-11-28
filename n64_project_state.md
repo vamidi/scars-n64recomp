@@ -2485,6 +2485,42 @@ sample accuracy.
 The HLE sounds plausible but is not a faithful reproduction of the hardware
 mix. The interpreter now gives an exact per-task reference to fix it.
 
+### Root cause of the final-mix error (measured further)
+
+Dumping the HLE's internal DMEM (`audio_engine_dmem_before/after.bin`) and
+comparing the **dry master** at `0x440`/`0x580` with the interpreter's final
+DMEM:
+
+```
+left  0x440: corr 0.128, rms HLE 6109 vs real 2324
+right 0x580: corr 0.187, rms HLE 4617 vs real 2324
+```
+
+The real master is **L/R balanced and ~2.6x quieter**; the HLE is loud and
+asymmetric. HLE `SETVOL` state at task #5 (only even slots ever set):
+
+```
+05AA 0000 05BC 0000 0E48 0000 0E75 0000 7FFF
+```
+
+The real ABI handlers explain the gap:
+
+- **`SETVOL` (`0x1328`)** does not store a scalar: it copies a **DMEM volume
+  table** (`lwc2`/`swc2` loop, 16-byte blocks) and writes several values into
+  the mixer parameter block. The HLE stores only `w0 & 0xFFFF` and ignores
+  `w1` and the table.
+- **`ENVMIXER` (`0x1B38`)** reads per-voice volumes from the DMEM parameter
+  block at `t8+4/0xA/0xC/0xE`; the HLE ignores the block and guesses gains from
+  `vol[2]/vol[4]/vol[6]`.
+- **`MIXER` (`0x1E24`, body at `0x19F0`)** is a vector volume-ramp routine
+  (per-16-byte block loads, vector MACs, `swc2`); the HLE is a scalar
+  constant-gain MAC.
+
+So the voice path (ADPCM, resample, saved buffers) is verified; the **volume
+model and final mix** are approximations. A gain/pan tweak cannot fix a 0.13
+correlation: the ABI's table/parameter-block/ramp semantics must be
+reimplemented.
+
 ### Next (decision)
 
 1. **Fix the final mix** (recommended if sample fidelity matters): decode the

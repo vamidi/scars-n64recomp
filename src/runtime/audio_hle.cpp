@@ -731,6 +731,13 @@ RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
     const bool dump_now = dump_task != 0 && g_engine.tasks == dump_task;
     if (dump_now) {
         dump_audio_task(rdram, task, g_engine.tasks);
+        dump_blob("audio_engine_dmem_before.bin", g_engine.dmem, kDmemBytes);
+        logf("audio task #%llu volumes: %04X %04X %04X %04X %04X %04X %04X %04X %04X",
+             g_engine.tasks, static_cast<uint16_t>(g_engine.vol[0]), static_cast<uint16_t>(g_engine.vol[1]),
+             static_cast<uint16_t>(g_engine.vol[2]), static_cast<uint16_t>(g_engine.vol[3]),
+             static_cast<uint16_t>(g_engine.vol[4]), static_cast<uint16_t>(g_engine.vol[5]),
+             static_cast<uint16_t>(g_engine.vol[6]), static_cast<uint16_t>(g_engine.vol[7]),
+             static_cast<uint16_t>(g_engine.vol[8]));
     }
 
     g_engine.in = 0;
@@ -744,6 +751,7 @@ RspExitReason audio_hle_run(uint8_t* rdram, uint32_t ucode_addr) {
     process_acmd(rdram, task->t.data_ptr, task->t.data_size, stats);
     if (dump_now) {
         dump_blob("audio_rdram_hle.bin", rdram, 0x800000);
+        dump_blob("audio_engine_dmem_after.bin", g_engine.dmem, kDmemBytes);
     }
 
     static const bool debug_tasks = [] {
