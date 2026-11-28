@@ -1697,3 +1697,31 @@ the code that displays that message (the string is not plain ASCII in the ROM, s
 it needs a code/xref pass rather than a string search).
 
 Note: the game offers "CONTINUE WITHOUT SAVE", so this blocks saving only.
+
+### Update 21: the pak detection condition, traced in the recompiled code
+
+Found the caller of `osPfsIsPlug` (`FUN_80215f08`, `build/generated/funcs_1.c`)
+and read the decision:
+
+```c
+*(0x80316188) = 1;              // optimistic "pak present" flag
+osRecvMesg(mq, NULL, OS_MESG_BLOCK);
+osPfsIsPlug(mq, sp + 0x20);     // pattern written at sp+0x20
+v0 = MEM_BU(sp, 0x20) & 1;      // bit 0 = controller 1
+if (v0 == 0) goto L_802163D8;   // -> *(0x80316188) = 0  (no pak)
+```
+
+So the detection condition is exactly `pattern & 1` after `osPfsIsPlug`, and the
+result is mirrored into the global flag at `0x80316188` (1 = present, 0 = absent).
+
+Our write satisfies that condition (`pattern=0x802B8730 -> 1`, verified through the
+same masking the guest uses), and forcing the flag to 1 from the HLE did not
+change the screen either. That means the "NO CONTROLLER PAK" screen the user sees
+is **not** selected by this check - it must come from a later failure (the pak
+subsystem calls `osPfsFindFile` / `osPfsAllocateFile` / `osPfsRepairId` /
+`osPfsFreeBlocks` / `osPfsDeleteFile` / `__osPfsSelectBank` / `__osPfsRWInode`
+elsewhere, and never `osPfsInitPak`).
+
+Next: find the function that renders that message and what it tests; the string is
+not plain ASCII in the ROM, so it needs an xref pass or a runtime dump of the
+message table.
