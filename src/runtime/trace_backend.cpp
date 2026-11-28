@@ -333,10 +333,34 @@ void on_vi() {
         last_rsp_here = rsp_now;
 
         const auto* vi = ultramodern::renderer::get_vi_regs();
-        logf("status: vis=%llu gfx=%llu rsp=%llu audio=%llu ai_len=%u vi_origin=0x%08X vi_width=0x%X "
+
+        // Framebuffer brightness straight from RDRAM: independent of whatever the
+        // host window is doing, and the only way to tell "black screen" from
+        // "PrintWindow cannot capture a GPU surface".
+        uint32_t fb_avg = 0;
+        if (uint8_t* rdram = scars::guest_hw_rdram()) {
+            const uint32_t origin = static_cast<uint32_t>(vi->VI_ORIGIN_REG) & 0x1FFFFFFFu;
+            const uint32_t width = vi->VI_WIDTH_REG != 0 ? vi->VI_WIDTH_REG : 320;
+            uint64_t sum = 0;
+            uint32_t count = 0;
+            for (uint32_t y = 0; y < 240; y += 4) {
+                for (uint32_t x = 0; x < width && x < 320; x += 4) {
+                    const uint32_t index = origin + (y * width + x) * 2;
+                    if (index + 1 >= 0x800000) {
+                        continue;
+                    }
+                    const uint16_t px = static_cast<uint16_t>(rdram[index ^ 2] << 8 | rdram[(index ^ 2) + 1]);
+                    sum += (px & 0x1F) + ((px >> 5) & 0x1F) + ((px >> 10) & 0x1F);
+                    count++;
+                }
+            }
+            fb_avg = count != 0 ? static_cast<uint32_t>(sum / count) : 0;
+        }
+
+        logf("status: vis=%llu gfx=%llu rsp=%llu audio=%llu ai_len=%u fb_avg=%u vi_origin=0x%08X vi_width=0x%X "
              "vi_status=0x%08X",
              index, gfx_tasks.load(), rsp_tasks.load(), audio_buffers.load(), guest_hw_audio_remaining(),
-             vi->VI_ORIGIN_REG, vi->VI_WIDTH_REG, vi->VI_STATUS_REG);
+             fb_avg, vi->VI_ORIGIN_REG, vi->VI_WIDTH_REG, vi->VI_STATUS_REG);
         dump_queues();
     }
 }
