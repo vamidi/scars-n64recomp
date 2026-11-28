@@ -1489,3 +1489,31 @@ Measured over a 32 s run (and repeated):
 Cost: ~100-190 ms of output latency, the price of the overlap. Buildup is
 self-limiting (the completion only fires when the queue drains to the oldest
 buffer), so it settles instead of creeping to the drop cap.
+
+### Update 13: the save-run crash was RT64 following a bad display list
+
+The user's save attempt crashed. Windows event log: 0xc0000005 at
+`scars.exe+0x20576d`, which resolves to
+`RT64::Interpreter::processDisplayLists` (`rt64_interpreter.cpp:176`, reading
+`dl->w0`). The game submits display lists whose branch target resolves outside
+RDRAM, so RT64 dereferences a wild pointer.
+
+RT64 must not be modified, so the call is now guarded with `__try/__except` and a
+thread-local flag that makes our *vectored* crash handler step aside while the
+guard is active (otherwise the VEH terminates the process before `__except` can
+recover).
+
+Measured: 4/4 runs with 0 crashes, each skipping 0-2 bad lists:
+
+```
+RT64 faulted interpreting display list 0x003314F0 (size 0x3330); skipping this frame
+RT64 faulted interpreting display list 0x00360C50 (size 0x199A8); skipping this frame
+```
+
+Those are the two boot display lists (logo/copyright), which is consistent with a
+black boot screen; later menus render (`fb_avg` = 20).
+
+Open question: why those two lists fault. Their fault address masks to a low
+offset, so the likely cause is a branch into a region RT64 cannot address (e.g.
+the cartridge ROM alias the runtime maps at guest 0xB0000000), not a wild game
+pointer. Skipping them is safe but means those frames are not drawn.

@@ -145,6 +145,10 @@ void guest_pak_flush() {
 // The hardware transaction is synchronous here; the caller only inspects the
 // return value, so no SI completion message is posted.
 extern "C" void __osContRamRead_recomp(uint8_t* rdram, recomp_context* ctx) {
+    static int reads = 0;
+    if (reads++ < 10) {
+        logf("__osContRamRead #%d addr=0x%X size=%u", reads, (uint32_t)ctx->r5, (uint32_t)ctx->r6);
+    }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
@@ -163,6 +167,10 @@ extern "C" void __osContRamRead_recomp(uint8_t* rdram, recomp_context* ctx) {
 // s32 __osContRamWrite(OSMesgQueue *mq, int channel, u16 address, u8 *buffer,
 //                      int force)
 extern "C" void __osContRamWrite_recomp(uint8_t* rdram, recomp_context* ctx) {
+    static int writes = 0;
+    if (writes++ < 10) {
+        logf("__osContRamWrite #%d addr=0x%X size=%u", writes, (uint32_t)ctx->r5, (uint32_t)ctx->r6);
+    }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
@@ -257,6 +265,10 @@ extern "C" void __osPackRequestData_recomp(uint8_t* rdram, recomp_context* ctx) 
 // Bit n set = controller port n+1 answered with a pak. S.C.A.R.S asks this first
 // and shows "NO CONTROLLER PAK IN CONTROLLER 1" when the pattern is zero.
 extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
+    static int calls = 0;
+    if (calls++ < 8) {
+        logf("osPfsIsPlug called (call %d, pak enabled=%d)", calls, guest_pak_enabled() ? 1 : 0);
+    }
     (void) rdram;
     u8* pattern = _arg<1, u8*>(rdram, ctx);
     if (pattern == nullptr) {
@@ -269,6 +281,11 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
     } else {
         *pattern = 0x0;
     }
+    // libultra's osPfsIsPlug performs an SI transfer and posts the completion to
+    // the queue it was handed. Without that message the caller waits, retries and
+    // concludes there is no usable pak - which is exactly what the log showed
+    // (four probes and never an osPfsInitPak).
+    ultramodern::send_si_message();
     ctx->r2 = 0;
 }
 

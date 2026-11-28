@@ -14,6 +14,11 @@
 
 #include <atomic>
 
+// Defined here so the guarded RT64 call in rt64_renderer.cpp can see it.
+namespace scars {
+thread_local bool scars_guard_active = false;
+}
+
 namespace {
 
 std::atomic<bool> handling{false};
@@ -109,7 +114,14 @@ void print_stack(CONTEXT* context, unsigned int skip_frames) {
     std::fflush(stderr);
 }
 
+// Set while a call is wrapped in __try/__except (the guarded RT64 display list
+// interpreter). This handler is vectored, so it runs before the frame-based
+// __except and would otherwise terminate the process instead of letting the
+// guard recover.
 LONG WINAPI on_exception(EXCEPTION_POINTERS* info) {
+    if (scars::scars_guard_active) {
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
     // MSVC's C++ exception code. It reaches a vectored handler on every throw,
     // including the ones the runtime catches on purpose (thread termination).
     // Leave those alone; a genuinely uncaught one ends in std::terminate,

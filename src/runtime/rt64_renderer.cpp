@@ -18,7 +18,36 @@
 #include <ultramodern/ultramodern.hpp>
 
 namespace scars {
+
+extern thread_local bool scars_guard_active;
+
 namespace {
+
+// A display list whose branch goes outside the 8 MiB RDRAM window makes RT64's
+// interpreter dereference a wild pointer and take the process down with it
+// (observed: connived guest dl jumps resolving to ~33 MiB). RT64 is not ours to
+// modify, so the call is guarded: a corrupt list costs one frame and a log line
+// instead of a crash.
+#if defined(_MSC_VER)
+static bool guarded_process_display_lists(RT64::Application* app, uint8_t* rdram, uint32_t start, uint32_t end) {
+    scars::scars_guard_active = true;
+    __try {
+        app->processDisplayLists(rdram, start, end, true);
+        scars::scars_guard_active = false;
+        return true;
+    }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
+        scars::scars_guard_active = false;
+        return false;
+    }
+}
+#else
+static bool guarded_process_display_lists(RT64::Application* app, uint8_t* rdram, uint32_t start, uint32_t end) {
+    app->processDisplayLists(rdram, start, end, true);
+    return true;
+}
+#endif
+
 
 // RT64 wants live pointers to the machine's registers and memories. These are
 // process-static, like the emulator-side equivalents.
@@ -268,7 +297,10 @@ public:
 
         log_throttled("rt64-dl", 4, "RT64 decoding display list 0x%08X (size 0x%X)", data_ptr,
                       task->t.data_size);
-        application_->processDisplayLists(rdram_, data_ptr, data_ptr + task->t.data_size, true);
+        if (!guarded_process_display_lists(application_.get(), rdram_, data_ptr, data_ptr + task->t.data_size)) {
+            logf("RT64 faulted interpreting display list 0x%08X (size 0x%X); skipping this frame",
+                 data_ptr, static_cast<uint32_t>(task->t.data_size));
+        }
     }
 
     void send_dummy_workload(uint32_t fb_address) override {
