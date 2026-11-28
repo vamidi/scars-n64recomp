@@ -388,16 +388,38 @@ void on_vi() {
         // scheduler loses a wake-up. Dump the last scheduling events once, from
         // the VI thread, so the fast (untraced) run that reproduces it is enough.
         static unsigned long long last_rsp_here = 0;
+        static unsigned long long last_rsp_change_vis = 0;
         static bool stall_dumped = false;
+        static unsigned long long last_origin_here = 0;
+        static unsigned long long last_origin_change_vis = 0;
         const unsigned long long rsp_now = rsp_tasks.load();
         // Only arm once the game has actually produced RSP work: at vis=120 the
         // counter is still zero on a perfectly healthy boot, and dumping then
         // reported a stall that was not one.
-        if (!stall_dumped && rsp_now > 0 && rsp_now == last_rsp_here) {
+        if (rsp_now != last_rsp_here) {
+            last_rsp_here = rsp_now;
+            last_rsp_change_vis = index;
+        }
+        else if (!stall_dumped && rsp_now > 0 && index - last_rsp_change_vis >= 120) {
             stall_dumped = true;
             scars_sched_dump_recent("rsp task counter stopped advancing");
         }
-        last_rsp_here = rsp_now;
+
+        // A second failure mode leaves the RSP/audio threads alive but the game
+        // main thread parked, so the framebuffer never swaps. The RSP check
+        // above cannot see it; watch the VI origin instead. This is sampled once
+        // per 120 VIs, so two unchanged samples (~4 s) is a genuine no-swap.
+        if (!stall_dumped) {
+            const unsigned long long origin_now = ultramodern::renderer::get_vi_regs()->VI_ORIGIN_REG;
+            if (origin_now != last_origin_here) {
+                last_origin_here = origin_now;
+                last_origin_change_vis = index;
+            }
+            else if (index - last_origin_change_vis >= 120) {
+                stall_dumped = true;
+                scars_sched_dump_recent("VI origin unchanged for 120 retraces");
+            }
+        }
 
         const auto* vi = ultramodern::renderer::get_vi_regs();
 

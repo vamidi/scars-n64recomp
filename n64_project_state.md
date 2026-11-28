@@ -2038,3 +2038,133 @@ that.
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited but were not needed this session; measure before fixing.
+
+---
+
+## Session 8 - 2026-11-26 - the black-screen boot stall: a self-wake duplicate
+
+### Symptom
+
+Roughly 1 in 3 cold starts showed a black window: the VI thread kept retracing
+and the audio thread kept submitting, but `vi_origin` never alternated and the
+pak probe (which normally runs at ~11 s) was never reached. The process stayed
+alive; killing it was the only way out.
+
+### Measurement
+
+The stall detector (extended this session) dumped at the first 2 s without a VI
+origin change:
+
+```
+running queue:                        (empty)
+threads: T1(pri=0,RUNNABLE) T3(pri=10,RUNNABLE) T4(pri=11,RUNNABLE)
+host message queue: 229 pending
+SP   valid=1/1  recv_waiters=0
+SI   valid=1/1  recv_waiters=0
+AI   valid=0/1  recv_waiters=1 [T4]
+VI   valid=2/2  recv_waiters=0
+DP   valid=1/1  recv_waiters=0
+PRENMI valid=0/1 recv_waiters=1 [T4]
+```
+
+All guest threads were in `wait_for_resumed`, the running queue was empty, and
+229 host messages were pending: a lost dispatch, not a missing completion.
+
+### Root cause
+
+`do_recv()` registers the calling thread on the queue, then pumps host messages.
+A delivery for the message it is already waiting for pops that registration and
+calls `schedule_running_thread()` on the **current thread** — which is running,
+not blocked. That inserts a duplicate entry into the priority-sorted running
+queue. The thread then consumes the message and continues; the duplicate stays.
+
+When the audio thread (T4, pri 11) later blocks, `run_next_thread()` pops the
+duplicate **T4** entry instead of T3 (the main thread, pri 10) that
+`swap_to_thread()` had queued. T4 resumes itself, works, and blocks again; the
+cycle repeats. T3 never leaves `wait_for_resumed`, so the game loop never runs
+while audio and VI continue. The trace made it unambiguous:
+
+```
+[sched] queued T4 pri=11          <- duplicate from the receive pump
+[sched] T3 -> T4                  <- T3 queues itself and waits
+[sched] T4 parking (rq=set)
+[sched] run_next T4               <- pops itself, not T3
+```
+
+### Fix (`thirdparty/N64ModernRuntime`, commit `1cda514`)
+
+`schedule_running_thread()` now ignores a delivery aimed at the current thread
+when that delivery is pumped from inside a receive (`do_recv` / `osRecvMesg`),
+because the receive rechecks the queue immediately after the pump. The guard is
+a thread-local depth (`in_recv_pump()`) set by a small RAII guard around those
+two pumps. The parked 2 ms wait in `run_next_thread_and_wait()` is deliberately
+**not** covered: there the queued entry is the wake-up.
+
+Diagnostics added with it:
+- the scheduling ring is 8192 entries and is printed in full on a stall (96 was
+  too short to see the last handoff of the starved thread);
+- `wait_for_resumed` logs entry/exit (`wait-resumed` / `resumed`);
+- `trace_backend.cpp` dumps on "VI origin unchanged for 120 retraces", which is
+  the signature of this failure (the old RSP-counter detector cannot see it).
+
+### Verification
+
+| Runs | Result |
+|---|---|
+| 10 x 20 s | 10/10 reached the pak probe, 3 VI origins, no crash |
+| 10 x 20 s (repeat) | 10/10 reached the probe, no stall |
+| 1 x 42 s | probe at ~11 s, `FindFile -> 0` (existing save), `rsp` 215 -> 964, VI origin rotating, `fb_avg` 34-35 |
+
+The earlier fairness experiment in `run_next_thread_and_wait()` was reverted:
+the self-wake removal alone fixes it, and the smaller diff is preferable.
+
+### Also observed (not fixed): a rare PI DMA crash
+
+One traced run crashed in `recomp::do_rom_read` (`pi.cpp:72`, wild source
+pointer) called from `osPiStartDma_recomp`:
+
+```
+FUN_80214958 -> osPiStartDma_recomp -> do_dma -> do_rom_read
+```
+
+The DMA source address was `0x1D04D941000`-scale garbage. This is separate from
+the scheduler stall (the process died rather than showing a black window) and
+did not reproduce in the 20+ runs after it. It needs its own pass over the
+game's PI load path (`FUN_80214958` / `FUN_80214a20` / `FUN_8021d8f4`) and the
+`devAddr` it passes.
+
+### Next
+
+1. In-game save play-test (cold load of real progress), still outstanding.
+2. The rare PI DMA crash above.
+3. Foreign-pak layout migration, if it matters.
+
+---
+
+## HANDOVER - resume here (session 8 end)
+
+Master carries the pak fix (session 7) and the scheduler fix (session 8); both
+runtime forks are committed on `scars/port`.
+
+**Do not re-open:** the Controller-Pak detection chain (session 7) or the
+black-screen stall (session 8). The stall was a duplicate running-queue entry
+created by `schedule_running_thread()` waking the thread that was already
+running inside `do_recv`'s pump; it is fixed and measured 20/20 + a 42 s run.
+
+**Next, in order:**
+
+1. Play-test an actual in-game save and a cold load. The file system round-trip
+   is verified; the game's own save/load UI is not.
+2. Chase the rare PI DMA crash (`FUN_80214958` -> `osPiStartDma` ->
+   `do_rom_read`, wild source address). It was seen once under tracing and not
+   since; run long traces with `SCARS_SCHED_TRACE` off and capture the `[scars]
+   crash:` block when it lands.
+3. Optional: move the private PFS index out of the real data-page range so a
+   foreign `SCARS.pak` can be imported without being wiped.
+
+**Diagnostics added this session:** the VI-origin stall detector, the 8192-entry
+scheduling ring printed in full, and `wait-resumed`/`resumed` trace lines.
+`SCARS_SCHED_TRACE=1` still streams the ring live.
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
+edited (commit there first, then the superproject); measure before fixing.
