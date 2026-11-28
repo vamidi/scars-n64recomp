@@ -1303,3 +1303,31 @@ Remaining: overall level is ~37% above the reference (RMS 2559 vs 1870), and
 produces different reverb levels depending on the music. Fixing that properly
 means scaling the aux contribution rather than the gain, or taking the send level
 from the POLEF command's own coefficients.
+
+### Update 8: the output path is clean - residual noise is engine-side
+
+Built `tools/wasapi_loopback.cpp` (WASAPI shared-mode loopback recorder, compiled
+out of tree with cl.exe) and recorded the default render device for 8 s while the
+game ran, then compared band energies against the exact PCM we queued in the same
+window:
+
+| band | queued PCM | device output |
+|---|---|---|
+| 0-300 Hz | 12.3% | 11.2% |
+| 300-1000 | 20.2% | 19.2% |
+| 1000-3000 | 54.7% | 55.8% |
+| 3000-6000 | 10.5% | 11.7% |
+| 6000-12000 | 2.2% | 2.2% |
+
+Spectral shape matches within a percentage point, so SDL/WASAPI/the mixer add no
+noise and the device rate is correct (drain test: 22071 Hz measured for a 22050
+request). The noise the ear hears is in the HLE engine's own samples - ADPCM
+decode, cubic resampler, and the un-implemented DAC-output filtering. That is
+engine fidelity work, not an output bug; parked here deliberately.
+
+Diagnostics kept: `SCARS_AUDIO_RATE_TEST=1` (device drain test),
+`SCARS_AUDIO_CAPTURE=1` (exact queued PCM + per-frame sizes),
+`SCARS_AUDIO_HLE_DEBUG=1` (per-task opcode sequence),
+`tools/wasapi_loopback.cpp` (device capture).
+
+Next: Controller Pak.
