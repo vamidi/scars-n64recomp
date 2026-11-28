@@ -136,6 +136,17 @@ void guest_hw_audio_queued(uint32_t bytes) {
         state.chain_start = clock::now();
         state.have_chain = true;
     }
+    static const bool trace_queue = [] {
+        const char* value = std::getenv("SCARS_AUDIO_PACING");
+        return value != nullptr && value[0] != '0';
+    }();
+    if (trace_queue) {
+        static int n = 0;
+        if (n++ < 60) {
+            scars::logf("AI queue #%d: +%u bytes, buffers in flight=%zu, remaining=%u, rate=%u",
+                        n, bytes, state.buffer_ends.size(), guest_hw_audio_remaining(), state.sample_rate);
+        }
+    }
     state.chain_bytes += bytes;
     state.buffer_ends.push_back(state.chain_bytes);
     state.playing = true;

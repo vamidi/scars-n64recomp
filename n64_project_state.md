@@ -1426,3 +1426,33 @@ underruns accumulating at ~13/s. Either the HLE engine's frame is ~10% short of
 what the ucode would produce (2205 samples would be 50 ms) or the game is meant
 to double-buffer and does not because our AI_LEN/event timing differs. That is
 the next audio item; it is audible as occasional gaps, not a halt.
+
+### Update 11: tests 1 and 2 - the residual audio gaps are single-buffered submission
+
+Instrumented both hypotheses (`SCARS_AUDIO_PACING=1`).
+
+**Test 1 - is the frame short?** No. Every submission is exactly 1984 samples /
+3968 bytes and the guest passes exactly those bytes to `osAiSetNextBuffer`. The
+HLE engine fills what the guest asks for; nothing is under-written.
+
+**Test 2 - does the guest double-buffer?** No. At all 60 instrumented
+submissions the AI was already idle:
+
+```
+AI queue #n: +3968 bytes, buffers in flight=0, remaining=0, rate=22050
+in-flight distribution: {0: 60}
+```
+
+VI deltas between submissions: 3 VIs x45, 2 VIs x13, 5 VIs x1 (average ~2.8).
+So each cycle is `buffer + prep time`, and the prep time is silence. That is the
+gap, not a rate mismatch.
+
+**Rate scaling does not fix it.** Tried SCARS_AUDIO_RATE_SCALE 0.90 (device
+19,845 Hz) and 0.875 (19,293 Hz) with the AI model scaled to match. Underruns
+kept accumulating at every rate (5 -> 130 over ~12 s), because the queue is empty
+*by design* when the guest submits - it waits for the buffer to end. The scale is
+therefore left at 1.0 (correct pitch) and remains as an override.
+
+Next step for this: trace the device queue depth over time and drive the
+completion/AI_LEN from the real device queue instead of a wall clock, so the
+guest submits while the previous buffer is still playing.

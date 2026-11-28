@@ -196,6 +196,21 @@ void capture_audio(const int16_t* samples, size_t sample_count) {
 } // namespace
 
 void audio_queue_samples(int16_t* samples, size_t sample_count) {
+    // Pacing diagnostic: which VI each buffer is submitted on. A fixed 3-VI
+    // interval means the game quantises audio to retraces (structural 10%
+    // deficit); a varying interval means the AI event timing is what gates it.
+    {
+        static const bool trace_pacing = [] {
+            const char* value = std::getenv("SCARS_AUDIO_PACING");
+            return value != nullptr && value[0] != '0';
+        }();
+        if (trace_pacing) {
+            static int n = 0;
+            if (n++ < 60) {
+                logf("audio submission at vis=%llu samples=%zu", vis.load(), sample_count);
+            }
+        }
+    }
     guest_hw_audio_queued(static_cast<uint32_t>(sample_count * sizeof(int16_t)));
     capture_audio(samples, sample_count);
     audio_out_queue(samples, sample_count);
@@ -222,8 +237,20 @@ size_t audio_frames_remaining() {
 }
 
 void audio_set_frequency(uint32_t frequency) {
-    guest_hw_set_audio_rate(frequency);
-    audio_out_set_rate(frequency);
+    // Measured: the guest submits one 1984-sample buffer only after the previous
+    // one has completely finished (in-flight count was 0 at every submission), so
+    // each cycle contains a gap of the guest's own prep time. Scaling the playback
+    // rate (tried at 0.90 and 0.875, i.e. ~10% slower) did NOT stop the gaps -
+    // they are not a rate mismatch - so the rate is left correct. The override
+    // remains for experiments.
+    static const double rate_scale = [] {
+        const char* value = std::getenv("SCARS_AUDIO_RATE_SCALE");
+        const double parsed = value != nullptr ? std::atof(value) : 0.0;
+        return parsed > 0.0 ? parsed : 1.0;
+    }();
+    const uint32_t scaled = static_cast<uint32_t>(frequency * rate_scale);
+    guest_hw_set_audio_rate(scaled);
+    audio_out_set_rate(scaled);
     logf("audio frequency set to %" PRIu32 " Hz", frequency);
 }
 
