@@ -2623,19 +2623,22 @@ Measured task #5 dry master (same real reference):
 |---|---|---|
 | before | 0.128 / 6109 | 0.187 / 4617 |
 | slots 6/4 + >>16 | 0.167 / 5162 | 0.205 / 4396 |
-| + SETVOL ramp | **0.209 / 4731** | **0.221 / 4364** |
+| + SETVOL ramp, aux 0.5 | 0.209 / 4731 | 0.221 / 4364 |
+| + aux return 0.24 | **0.200 / 2504** | **0.222 / 2138** |
 | real | — / 2324 | — / 2324 |
 
-The dry ramp is implemented; the remaining ~2x level and low correlation are the
-**aux/per-voice** path (slots 0/2 signed state and the reverb return), not a
-missing table. The exact-ucode runtime route is still not viable without
-boot/prologue integration.
+The aux return was bracketed against the real master: 0.2 gives ~1995 combined
+RMS, 0.3 gives ~2838, and 0.24 gives **2326 vs 2324** — the level now matches
+within 0.1%. The L/R balance is still ±8% (left +8%, right -8%) and correlation
+~0.2, so the remaining issue is the per-voice/aux **content**, not level. The
+0xBDAF value is signed Q15 aux/ramp state, not a table address. The exact-ucode
+runtime route is still not viable without boot/prologue integration.
 
 ### Next
 
-Decode how slots 0/2 (signed Q15) and the aux return are applied per voice in
-ENVMIXER; the 0xBDAF value is the clue, not a table address. The dry-master
-correlation/RMS pair remains the regression gate.
+Use the real ENVMIXER per-voice input/output to derive the per-voice gain
+envelope and correct the L/R balance/content; the dry-master RMS gate is now
+met, correlation is the remaining gate.
 
 ---
 

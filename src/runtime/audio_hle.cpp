@@ -384,7 +384,9 @@ void cmd_envmixer(uint32_t samples) {
     static const double aux_scale = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE_AUX_GAIN");
         const double parsed = value != nullptr ? std::atof(value) : -1.0;
-        return parsed >= 0.0 ? parsed : 0.5;
+        // Measured against the real aspMain task #5: 0.2 gives ~1995 RMS,
+        // 0.3 gives ~2838; the hardware master is 2324, so the return is 0.24.
+        return parsed >= 0.0 ? parsed : 0.24;
     }();
     const int32_t aux_gain = static_cast<int32_t>((g_engine.vol[0x8] / 4) * aux_scale);
 
