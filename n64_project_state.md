@@ -1850,3 +1850,191 @@ Diagnostic switches already in the tree: `SCARS_AUDIO_CAPTURE`, `SCARS_AUDIO_HLE
   meant to be edited; commit there first, then the superproject.
 - Every "fix" this session that was based on an untested assumption was wrong -
   measure first (the log has hooks for everything used above).
+
+---
+
+## Session 7 - 2026-11-26 - Controller Pak accepted, and saving round-trips
+
+### Result
+
+The "NO CONTROLLER PAK IN CONTROLLER 1" dialog is **gone**, and the game now
+creates, writes and reloads a save file through its *own* translated PFS code.
+Verified over multiple runs: with a fresh image the game allocates file 0,
+writes 8 KiB to blocks 160+, and keeps running; on the next boot it finds the
+file and reads the same blocks back. No dialog, no boot freeze caused by the
+pak.
+
+### The exact condition the game tests (root cause)
+
+The probe chain is:
+
+```
+FUN_802012f0 (main loop)
+  -> FUN_80215f08 (probe)
+       *(0x80316188) = 1
+       osRecvMesg(mq, ...)                  ; drain the previous SI completion
+       osPfsIsPlug(mq, sp+0x20)             ; our HLE writes bit 0
+       if ((MEM_BU(sp,0x20) & 1) == 0) -> flag = 0
+       FUN_80283A70(...)                    ; the game's own osPfsInitPak
+         -> FUN_802843E0(...)               ; the game's own __osPfsGetStatus
+              __osPfsRequestOneChannel(...)
+              __osSiRawStartDma(WRITE); osRecvMesg
+              __osSiRawStartDma(READ);  osRecvMesg
+              __osPfsGetOneChannelData(ch, &status)
+              test: (status.status & CONT_CARD_ON) and status.errno == 0
+```
+
+`FUN_802843E0` reads an `OSContStatus` at `sp+0x10`:
+
+```c
+v1 = MEM_BU(sp, 0x12);                 // data->status
+if ((v1 & 1) == 0) goto nopack;        // CONT_CARD_ON
+if ((v1 & 2) != 0) return 2;           // CONT_CARD_PULL -> NEW_PACK
+v0 = MEM_HU(sp, 0x12) & 0x1FF;         // status + errno
+if (v0 != 0x100) return 1;             // -> PFS_ERR_NOPACK
+if ((data[2] & 4) != 0) return 4;
+```
+
+Our HLE `__osPfsGetOneChannelData` wrote three raw host bytes `05 00 01` at the
+guest pointer. RDRAM is word-swapped, so the guest actually read
+`guest = 00 01 00 05` (measured in the log): `status = 0`, `errno = 5`. The
+check therefore returned `PFS_ERR_NOPACK`, `osPfsInitPak` failed, the probe set
+`0x80316188 = 0`, and the menu (`FUN_80214b88`) drew the dialog.
+
+**The game never consumed `osPfsIsPlug`'s pattern because it never needed to:
+the pattern was correct all along (bit 0 set). The rejection happened one layer
+later, in the controller-status structure that `osPfsIsPlug` does not fill.**
+
+### Corrections to the session-6 ruled-out list (measured)
+
+| Old claim | Measurement |
+|---|---|
+| `__osSiRawStartDma` is never called | **false**: 4 write+read pairs at boot (one per probe) |
+| `osPfsInitPak` is never called | **false by name only**: `FUN_80283a70` *is* `osPfsInitPak`, translated (`__osGetId` inlined); the HLE symbol is simply unused |
+| the low-level pak path never decides it | **false**: `__osPfsSelectBank`, `__osContRamRead`, `__osCheckPackId`, `__osPfsRWInode` all run inside `FUN_80283a70` / `FUN_802843e0` |
+| forcing `0x80316188 = 1` changes nothing | consistent: the menu is entered from the same main-loop pass that sees the failed probe; forcing later cannot leave the loop |
+
+### Fixes (all in `src/runtime`, no submodule changes)
+
+1. **`ultra_stubs_scars.cpp`, `__osPfsGetOneChannelData`** - write the
+   `OSContStatus` in guest byte order: `05 00 <status> 00`, i.e. type `0x0500`,
+   `status = CONT_CARD_ON` (`0x01`) when the pak is enabled, `errno = 0`.
+2. **`guest_pak.cpp`, `__osContRamRead` / `__osContRamWrite`** - libultra passes
+   a **32-byte block number**, not a byte address. The image offset is
+   `block * 32`; the old code used the block number directly.
+3. **`guest_pak.cpp`, factory ID header** - `ensure_loaded()` now writes a valid
+   `__OSPackId` to the four ID areas (`1, 3, 4, 6`) if none validates:
+   `deviceid = 1` (single bank), `banks = 1`, `version = 1`, and the
+   `__osIdCheckSum` pair over bytes 0..27. A blank image otherwise fails
+   `__osGetId` -> `__osCheckPackId` -> `PFS_ERR_ID_FATAL`.
+4. **`guest_pak.cpp`, `__osCheckPackId`** - real implementation: find a valid
+   ID among areas 1..3, copy it over the others, return it to the caller;
+   `PFS_ERR_ID_FATAL` if none (the stub returning `PFS_ERR_NOPACK` was wrong).
+5. **`guest_pak.cpp`, `__osPfsRWInode`** - address the inode page as
+   `(inode_table + bank*8) * 32`, not `page * 256`, **and fix the flag**:
+   `PFS_READ = 0`, `PFS_WRITE = 1`. The old `kPfsWrite = 0` made every inode
+   *read* overwrite the table with the caller's uninitialised buffer.
+6. **`guest_pfs.cpp`, `osPfsChecker`** - signature is `osPfsChecker(OSPfs*)`;
+   the old code read `a1` as `int *corrupted_files` and could write through a
+   wild pointer (the caller leaves `a1` stale).
+7. **`guest_pfs.cpp`, real-layout mirror** - the game's own translated
+   `osPfsReadWriteFile` (`FUN_80282E10`) walks libultra's on-disk layout, while
+   the HLE `osPfsAllocateFile`/`FindFile` keep a private index at `0x1000`.
+   Allocate/Delete now also write the real `__OSDir` (at `dir_table + slot`) and
+   the `__OSInode` chain (at `inode_table`/`minode_table`), so both views agree.
+   This is what turned "allocation succeeds" into "the game can actually save".
+
+### Verification (measured)
+
+Fresh image, `SCARS_AUTO_CONFIRM=1`:
+
+```
+channel probe: ch=0 -> type=0x0500 status=0x01 errno=0
+pfs Checker -> 0
+pfs FindFile -> 5
+controller pak: allocated file 0 (8192 bytes at 0x1400)
+pfs AllocateFile -> 0
+pfs FindFile -> 0
+__osContRamWrite #1 block=160 ... #10 block=169
+pak low: RWInode call 1
+__osContRamWrite ... block=168,169 ... (second 4 KiB at offset 0x1000)
+status: vis=1080 rsp=363 ... vi_origin alternates, fb_avg 34-35
+```
+
+Next boot with the same image:
+
+```
+pfs FindFile -> 0                    ; existing save
+__osContRamRead block=24             ; directory entry
+__osContRamRead block=160..166       ; file data
+pak low: RWInode call 1              ; inode chain
+status: vis=1080 rsp=413 ...         ; game keeps running
+```
+
+Pak image inspection (guest byte order):
+
+```
+dir0 = 4E 43 53 50 34 31 00 14 02   ; "NCSP", company 0x3431, start page 20, OCCUPIED
+inode[20..] = 00 15 00 16 00 17 ...  ; chain 20 -> 21 -> 22 ...
+data @0x1400 = 39 62 94 76 ...       ; real save bytes
+```
+
+### Still open (not the pak)
+
+- **Intermittent black-screen boot stall.** In ~2 of 4 attempts the game never
+  reaches the probe: the window stays black, `vi_origin` never alternates and
+  `rsp` freezes shortly after boot, while the VI thread keeps retracing. A
+  `minidbg --dump-every` dump shows the game main/graphics thread parked in
+  `osRecvMesg` (`FUN_802118f0`) with the audio thread alive. This is a
+  scheduler/message-delivery problem of the same family as session 5, not a
+  consequence of the pak work (the probe is never reached in those runs). The
+  boot is reliable enough to test with retries; it deserves its own session.
+- **`SCARS_AUTO_CONFIRM` is timing-sensitive.** It pulses A for 120 ms per
+  second; some runs sit on the language screen. Retry the run, or widen the
+  pulse, before concluding a regression.
+- **Save durability through the game's UI** is not exercised end to end. The
+  file-system round trip is verified; a full in-game save/options save and a
+  cold load of actual progress still needs a play test.
+- **A foreign (emulator-made) `SCARS.pak` would be damaged.** `ensure_format()`
+  zeroes `0x1000..0x7FFF`, which overlaps real PFS data pages (they start at
+  page 5). The private index at `0x1000` is fine for images this port creates;
+  importing a real pak needs a layout migration.
+- The game's `osPfsReadWriteFile` (translated, `FUN_80282E10`) is used for file
+  data; the HLE `osPfsReadWriteFile_recomp` is dead code today. Keep them
+  consistent if the symbol map ever starts replacing the former.
+
+### Build / run
+
+```
+cmd /c 'call "C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat" >nul && cmake --build --preset windows-x64-release'
+run build\windows-x64-release\bin\scars.exe     ; log next to the exe
+SCARS_AUTO_CONFIRM=1 drives A; SCARS_CONTROLLER_PAK=0 reports no pak.
+```
+
+---
+
+## HANDOVER - resume here (session 7 end)
+
+Master is at the commit that carries this entry. The Controller Pak is accepted
+and saving works at the file-system level.
+
+**Do not re-open:** the pak-present flag `0x80316188`, `osPfsIsPlug`'s pattern,
+the SI/PIF responder, or `__osSiRawStartDma` "never called" - all were measured
+again this session. The condition was the byte order of the `OSContStatus`
+returned by `__osPfsGetOneChannelData`, plus the real-layout mirror needed after
+that.
+
+**Next, in order:**
+
+1. Play-test an actual in-game save and a cold load of it (progress/settings),
+   not just the boot-time file creation. The pak image and the game's own
+   `osPfsReadWriteFile` now agree on the layout.
+2. Investigate the intermittent black-screen boot stall (separate from the pak).
+   `minidbg --dump-every 4 .\scars.exe` plus `SCARS_QUEUES=<queues>` gives the
+   guest stack and queue state; the dump seen this session had the main/graphics
+   thread in `osRecvMesg` at `FUN_802118f0` and the audio thread alive.
+3. If a real/foreign pak must be importable, migrate the private HLE index out
+   of the real data-page range (currently `0x1000..0x7FFF` is wiped on format).
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
+edited but were not needed this session; measure before fixing.

@@ -28,6 +28,9 @@
 
 #include <librecomp/helpers.hpp>
 
+#include "guest_pak.h"
+#include "scars_log.h"
+
 namespace {
 
 // PFS/libultra error codes (ultra64.h only defines a few of them).
@@ -46,7 +49,6 @@ void warn_once(bool& seen, const char* func, const char* fmt, Args... args) {
     std::fflush(stderr);
 }
 
-bool seen_check_pack_id = false;
 bool seen_leo_resume = false;
 bool seen_vi_get_current = false;
 bool seen_vi_swap_context = false;
@@ -96,13 +98,8 @@ extern "C" void __osContGetInitData_recomp(uint8_t* rdram, recomp_context* ctx) 
 
 
 
-extern "C" void __osCheckPackId_recomp(uint8_t* rdram, recomp_context* ctx) {
-    (void) rdram;
-    warn_once(seen_check_pack_id, "__osCheckPackId", "no Controller Pak support");
-    ctx->r2 = PFS_ERR_NOPACK;
-}
-
-
+// __osCheckPackId lives in guest_pak.cpp now: it is a real storage-layer
+// operation (validate/repair the pak ID header), not a "no hardware" stub.
 
 // The single-channel probe the game's own contpfs code runs after osPfsIsPlug:
 // ask one controller port for its device status. We answer from the pak model in
@@ -113,20 +110,27 @@ extern "C" void __osPfsRequestOneChannel_recomp(uint8_t* rdram, recomp_context* 
     (void) ctx;
 }
 
-// Status answer, 3 bytes, as the Joybus protocol defines it (n64brew; also in
-// Kyujo's src/ultra/hw_pif.c): device type 0x05 0x00, then 0x01 = pak inserted,
-// 0x02 = no pak. Only the port that osPfsIsPlug reported has one.
+// void __osPfsGetOneChannelData(int channel, OSContStatus *data)
+// OSContStatus is { u16 type; u8 status; u8 errno; } in *guest* byte order. The
+// guest reads `status` at data+2, so the bytes placed in RDRAM must be
+// 05 00 <status> 00 after the word swap. A raw host write of 05 00 01 lands as
+// 00 01 00 05 to the guest, i.e. status=0, errno=5 -> PFS_ERR_NOPACK. That was
+// the reason the game refused the pak even though osPfsIsPlug reported it.
 extern "C" void __osPfsGetOneChannelData_recomp(uint8_t* rdram, recomp_context* ctx) {
     const uint8_t channel = _arg<0, u8>(rdram, ctx);
-    u8* data = _arg<1, u8*>(rdram, ctx);
-    if (data == nullptr) {
+    const uint32_t data_guest = _arg<1, uint32_t>(rdram, ctx);
+    const uint32_t base = data_guest & 0x1FFFFFFFu;
+    if (base + 4 > 0x800000u) {
         ctx->r2 = -1;
         return;
     }
-    const bool has_pak = (channel == 0);
-    data[0] = 0x05;            // standard controller
-    data[1] = 0x00;
-    data[2] = has_pak ? 0x01 : 0x02;
+    const bool has_pak = (channel == 0) && scars::guest_pak_enabled();
+    const uint8_t view[4] = {0x05, 0x00, static_cast<uint8_t>(has_pak ? 0x01 : 0x00), 0x00};
+    for (uint32_t i = 0; i < 4; i++) {
+        rdram[(base + i) ^ 3u] = view[i];
+    }
+    scars::logf("channel probe: ch=%u data=0x%08X -> type=0x0500 status=0x%02X errno=0", channel, data_guest,
+                view[2]);
     ctx->r2 = 0;
 }
 

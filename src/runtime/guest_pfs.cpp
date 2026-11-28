@@ -178,6 +178,116 @@ bool allocate_blocks(uint32_t bytes, uint32_t* start_out) {
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// Real PFS layout mirror.
+//
+// The game's own translated osPfsReadWriteFile (not the public API, which
+// N64Recomp replaced) walks libultra's on-disk structures: a 32-byte __OSDir at
+// block pfs->dir_table + file_no, whose start_page leads into the inode page at
+// pfs->inode_table. Our private header at 0x1000 is invisible to that code, so
+// every allocation also has to be written into the real layout or the game
+// reads an empty directory entry and refuses to save.
+//
+// The image stores bytes exactly as RDRAM does (each 4-byte group word-swapped),
+// so a "view" array below is the byte sequence the guest sees.
+// ---------------------------------------------------------------------------
+
+constexpr uint32_t kHardwareBlock = 32;
+constexpr uint16_t kPfsEof = 1;
+constexpr uint8_t kDirStatusOccupied = 2;
+
+void read_pak_view(uint32_t offset, uint8_t* view, uint32_t size) {
+    for (uint32_t i = 0; i < size; i++) {
+        view[i] = image()[(offset + i) ^ 3u];
+    }
+}
+
+void write_pak_view(uint32_t offset, const uint8_t* view, uint32_t size) {
+    for (uint32_t i = 0; i < size; i++) {
+        image()[(offset + i) ^ 3u] = view[i];
+    }
+}
+
+void put_be16(uint8_t* view, uint32_t offset, uint16_t value) {
+    view[offset] = static_cast<uint8_t>(value >> 8);
+    view[offset + 1] = static_cast<uint8_t>(value);
+}
+
+void put_be32(uint8_t* view, uint32_t offset, uint32_t value) {
+    view[offset] = static_cast<uint8_t>(value >> 24);
+    view[offset + 1] = static_cast<uint8_t>(value >> 16);
+    view[offset + 2] = static_cast<uint8_t>(value >> 8);
+    view[offset + 3] = static_cast<uint8_t>(value);
+}
+
+// __OSDir: game_code@0, company_code@4, start_page@6, status@8,
+//          data_sum@A, ext@C, game_name@10.
+void mirror_dir_entry(OSPfs* pfs, int32_t slot, const Entry& entry) {
+    if (pfs->dir_table <= 0 || slot < 0 || slot >= static_cast<int32_t>(kMaxFiles)) {
+        return;
+    }
+    const uint32_t offset = static_cast<uint32_t>(pfs->dir_table + slot) * kHardwareBlock;
+    if (offset + 32 > kPakSize) {
+        return;
+    }
+    uint8_t view[32] = {};
+    if (entry.used) {
+        put_be32(view, 0x0, entry.game);
+        put_be16(view, 0x4, entry.company);
+        put_be16(view, 0x6, static_cast<uint16_t>(entry.start / kBlockSize)); // bank 0, page
+        view[0x8] = kDirStatusOccupied;
+        // entry.name/ext hold the bytes as the game handed them over (host
+        // order); convert to the guest view the game will read back.
+        for (uint32_t i = 0; i < 4; i++) {
+            view[0xC + i] = entry.ext[i ^ 3u];
+        }
+        for (uint32_t i = 0; i < 16; i++) {
+            view[0x10 + i] = entry.name[i ^ 3u];
+        }
+    } else {
+        put_be16(view, 0x6, kPfsEof);
+    }
+    write_pak_view(offset, view, 32);
+}
+
+// One __OSInode page: for each data page the file owns, point at the next page
+// in the chain, ending in PFS_EOF. Pages are 256 bytes (8 hardware blocks).
+void mirror_inode_chain(OSPfs* pfs, uint32_t start, uint32_t bytes, bool used) {
+    if (pfs->inode_table <= 0) {
+        return;
+    }
+    const uint32_t start_page = start / kBlockSize;
+    const uint32_t pages = (bytes + kBlockSize - 1) / kBlockSize;
+    if (start_page >= 128) {
+        return;
+    }
+    const uint32_t offset = static_cast<uint32_t>(pfs->inode_table) * kHardwareBlock;
+    if (offset + 256 > kPakSize) {
+        return;
+    }
+    uint8_t view[256];
+    read_pak_view(offset, view, sizeof(view));
+    for (uint32_t i = 0; i < pages; i++) {
+        const uint32_t page = start_page + i;
+        if (page >= 128) {
+            break;
+        }
+        uint16_t next = 0; // free
+        if (used) {
+            next = (i + 1 < pages && start_page + i + 1 < 128) ? static_cast<uint16_t>(start_page + i + 1) : kPfsEof;
+        }
+        view[page * 2] = static_cast<uint8_t>(next >> 8);
+        view[page * 2 + 1] = static_cast<uint8_t>(next);
+    }
+    write_pak_view(offset, view, sizeof(view));
+    if (pfs->minode_table > 0 && pfs->minode_table != pfs->inode_table) {
+        const uint32_t mirror = static_cast<uint32_t>(pfs->minode_table) * kHardwareBlock;
+        if (mirror + 256 <= kPakSize) {
+            write_pak_view(mirror, view, sizeof(view));
+        }
+    }
+}
+
 // Logs the outcome of each public call once, so a failing save can be traced
 // from the game's behaviour to the exact function that returned an error.
 static void note_result(const char* name, int32_t result) {
@@ -324,6 +434,8 @@ extern "C" int32_t osPfsAllocateFile_recomp(uint8_t* rdram, recomp_context* ctx)
 
     std::memset(image() + start, 0, bytes);
     set_file_count(static_cast<uint16_t>(file_count() + 1));
+    mirror_dir_entry(pfs, slot, entry);
+    mirror_inode_chain(pfs, start, bytes, true);
     scars::guest_pak_commit();
 
     if (file_no != nullptr) {
@@ -355,7 +467,9 @@ extern "C" int32_t osPfsDeleteFile_recomp(uint8_t* rdram, recomp_context* ctx) {
     }
 
     Entry& entry = entries()[slot];
+    mirror_inode_chain(pfs, entry.start, entry.size, false);
     entry.used = 0;
+    mirror_dir_entry(pfs, slot, entry);
     set_file_count(file_count() - 1);
     scars::guest_pak_commit();
     scars::logf("controller pak: deleted file %d", slot);
@@ -466,7 +580,6 @@ extern "C" int32_t osPfsFileState_recomp(uint8_t* rdram, recomp_context* ctx) {
 extern "C" int32_t osPfsChecker_recomp(uint8_t* rdram, recomp_context* ctx) {
     struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"Checker", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
-    int32_t* corrupted_files = _arg<1, int32_t*>(rdram, ctx);
 
     if (!available() || pfs == nullptr) {
         _return<int32_t>(ctx, PFS_ERR_NOPACK);
@@ -474,9 +587,9 @@ extern "C" int32_t osPfsChecker_recomp(uint8_t* rdram, recomp_context* ctx) {
     }
     ensure_format();
 
-    if (corrupted_files != nullptr) {
-        *corrupted_files = 0;
-    }
+    // libultra this ROM links: osPfsChecker(OSPfs*) -- there is no second
+    // argument. Reading a1 here treated the caller's stale register as an
+    // `int *corrupted_files` and could write through a wild pointer.
     _return<int32_t>(ctx, 0);
     return 0;
 }

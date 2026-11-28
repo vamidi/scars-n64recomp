@@ -38,16 +38,106 @@ namespace {
 
 // PFS/libultra error codes (ultra64.h only defines a few of them).
 constexpr s32 PFS_ERR_NOPACK = 1;
+constexpr s32 PFS_ERR_ID_FATAL = 10;
 
 // A Controller Pak is 32 KiB of 256-byte pages addressed in 32-byte blocks.
 constexpr size_t kPakSize = 0x8000;
 constexpr uint32_t kBlockSize = 32;
-constexpr uint32_t kPageSize = 256;
 
 std::vector<uint8_t> g_image;
 bool g_loaded = false;
 bool g_dirty = false;
 std::filesystem::path g_path;
+
+// A Controller Pak leaves the factory formatted: a 32-byte PFS ID block at four
+// block addresses (the game reads them through __osContRamRead with *block*
+// numbers, not byte addresses). The ID holds the device ID, bank count, version
+// and two checksums; __osGetId refuses the pak if block 1's checksum does not
+// match, so a blank image must be given a valid header before the game sees it.
+constexpr uint16_t kPfsIdAreas[4] = {1, 3, 4, 6};
+
+void flush();
+
+// The image stores bytes exactly as they appear in the guest's RDRAM, which is
+// word-swapped: guest byte k of a buffer lives at host index k ^ 3. A "view"
+// array is the byte sequence the guest sees.
+void host_to_view(const uint8_t* host, uint8_t* view, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        view[i] = host[i ^ 3u];
+    }
+}
+
+void view_to_host(const uint8_t* view, uint8_t* host, size_t size) {
+    for (size_t i = 0; i < size; i++) {
+        host[i] = view[i ^ 3u];
+    }
+}
+
+uint16_t read_be16(const uint8_t* p) {
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]);
+}
+
+void write_be16(uint8_t* p, uint16_t value) {
+    p[0] = static_cast<uint8_t>(value >> 8);
+    p[1] = static_cast<uint8_t>(value);
+}
+
+// libultra's __osIdCheckSum: sum the 14 big-endian halfwords before the two
+// checksum fields (bytes 0..27) and the same values inverted.
+void id_checksums(const uint8_t* view, uint16_t* checksum, uint16_t* inverted) {
+    uint16_t sum = 0;
+    uint16_t isum = 0;
+    for (int offset = 0; offset < 28; offset += 2) {
+        const uint16_t value = read_be16(view + offset);
+        sum = static_cast<uint16_t>(sum + value);
+        isum = static_cast<uint16_t>(isum + static_cast<uint16_t>(~value));
+    }
+    *checksum = sum;
+    *inverted = isum;
+}
+
+bool id_valid(const uint8_t* view) {
+    uint16_t checksum = 0;
+    uint16_t inverted = 0;
+    id_checksums(view, &checksum, &inverted);
+    return read_be16(view + 0x1C) == checksum && read_be16(view + 0x1E) == inverted;
+}
+
+void write_factory_id() {
+    // __OSPackId: repaired/random/serials, deviceid@0x18, banks@0x1A,
+    // version@0x1B, checksum@0x1C, inverted_checksum@0x1E.
+    uint8_t view[32] = {};
+    view[0] = view[1] = view[2] = view[3] = 0xFF; // repaired = -1
+    write_be16(view + 0x18, 0x0001);              // deviceid: bit 0 = valid bank map
+    view[0x1A] = 1;                              // one 32 KiB bank
+    view[0x1B] = 1;                              // PFS version
+    uint16_t checksum = 0;
+    uint16_t inverted = 0;
+    id_checksums(view, &checksum, &inverted);
+    write_be16(view + 0x1C, checksum);
+    write_be16(view + 0x1E, inverted);
+
+    uint8_t host[32];
+    view_to_host(view, host, sizeof(host));
+    for (uint16_t area : kPfsIdAreas) {
+        std::memcpy(g_image.data() + static_cast<size_t>(area) * kBlockSize, host, sizeof(host));
+    }
+    g_dirty = true;
+    flush();
+    logf("controller pak: wrote a factory-formatted ID header");
+}
+
+void ensure_id() {
+    for (uint16_t area : kPfsIdAreas) {
+        const uint8_t* host = g_image.data() + static_cast<size_t>(area) * kBlockSize;
+        uint8_t view[32];
+        host_to_view(host, view, sizeof(view));
+        if (id_valid(view)) {
+            return;
+        }
+    }
+    write_factory_id();
+}
 
 std::filesystem::path image_path() {
     if (g_path.empty()) {
@@ -72,11 +162,13 @@ void ensure_loaded() {
     if (file == nullptr) {
         logf("controller pak: creating a blank image at %s (%u bytes)", path.string().c_str(),
              static_cast<unsigned>(kPakSize));
+        ensure_id();
         return;
     }
     const size_t read = std::fread(g_image.data(), 1, kPakSize, file);
     std::fclose(file);
     logf("controller pak: loaded %zu bytes from %s", read, path.string().c_str());
+    ensure_id();
 }
 
 void flush() {
@@ -137,7 +229,9 @@ bool pak_enabled() {
 
 // libultra's __OSInode is one 256-byte page of 128 two-byte block entries.
 constexpr uint32_t kInodePageSize = 256;
-constexpr uint8_t kPfsWrite = 0;
+// libultra: PFS_READ = 0, PFS_WRITE = 1. Getting this backwards makes every
+// inode read overwrite the table with the caller's uninitialised buffer.
+constexpr uint8_t kPfsWrite = 1;
 
 } // namespace
 
@@ -151,14 +245,15 @@ void guest_pak_flush() {
 extern "C" void __osContRamRead_recomp(uint8_t* rdram, recomp_context* ctx) {
     static int reads = 0;
     if (reads++ < 10) {
-        logf("__osContRamRead #%d addr=0x%X size=%u", reads, (uint32_t)ctx->r5, (uint32_t)ctx->r6);
+        logf("__osContRamRead #%d block=%u", reads, (uint32_t)ctx->r6 & 0xFFFF);
     }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
     }
     (void) rdram;
-    const uint32_t address = static_cast<uint32_t>(ctx->r6) & 0xFFFF;
+    // libultra passes a 32-byte block number; the hardware address is block*32.
+    const uint32_t address = (static_cast<uint32_t>(ctx->r6) & 0xFFFF) * kBlockSize;
     u8* buffer = _arg<3, u8*>(rdram, ctx);
     if (buffer == nullptr) {
         ctx->r2 = -1;
@@ -173,14 +268,14 @@ extern "C" void __osContRamRead_recomp(uint8_t* rdram, recomp_context* ctx) {
 extern "C" void __osContRamWrite_recomp(uint8_t* rdram, recomp_context* ctx) {
     static int writes = 0;
     if (writes++ < 10) {
-        logf("__osContRamWrite #%d addr=0x%X size=%u", writes, (uint32_t)ctx->r5, (uint32_t)ctx->r6);
+        logf("__osContRamWrite #%d block=%u", writes, (uint32_t)ctx->r6 & 0xFFFF);
     }
     if (!pak_enabled()) {
         ctx->r2 = PFS_ERR_NOPACK;
         return;
     }
     (void) rdram;
-    const uint32_t address = static_cast<uint32_t>(ctx->r6) & 0xFFFF;
+    const uint32_t address = (static_cast<uint32_t>(ctx->r6) & 0xFFFF) * kBlockSize;
     const u8* buffer = _arg<3, u8*>(rdram, ctx);
     if (buffer == nullptr) {
         ctx->r2 = -1;
@@ -219,8 +314,10 @@ extern "C" void __osCheckId_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 // s32 __osPfsRWInode(OSPfs *pfs, __OSInode *inode, u8 flag, u8 bank)
-// One 256-byte inode page. Writing mirrors it into the mirror inode table, which
-// is what libultra does so a half-written update can be recovered.
+// An inode is 256 bytes = PFS_ONE_PAGE (8) 32-byte blocks. libultra addresses it
+// as pfs->inode_table + bank * 8 + j, i.e. block numbers, so the byte offset is
+// (inode_table + bank*8) * 32. Writing also mirrors it into the mirror table,
+// which is what libultra does so a half-written update can be recovered.
 extern "C" void __osPfsRWInode_recomp(uint8_t* rdram, recomp_context* ctx) {
     { static int n = 0; if (n++ < 8) { logf("pak low: RWInode call %d", n); } }
     if (!pak_enabled()) {
@@ -237,18 +334,64 @@ extern "C" void __osPfsRWInode_recomp(uint8_t* rdram, recomp_context* ctx) {
         return;
     }
 
-    const uint32_t table_page = static_cast<uint32_t>(pfs->inode_table) + (bank & 1u);
-    const uint32_t mirror_page = static_cast<uint32_t>(pfs->minode_table) + (bank & 1u);
+    const uint32_t table_block = static_cast<uint32_t>(pfs->inode_table) + static_cast<uint32_t>(bank) * 8u;
+    const uint32_t mirror_block = static_cast<uint32_t>(pfs->minode_table) + static_cast<uint32_t>(bank) * 8u;
 
     if (flag == kPfsWrite) {
-        pak_write(table_page * kPageSize, inode, kInodePageSize);
+        pak_write(table_block * kBlockSize, inode, kInodePageSize);
         if (pfs->minode_table != 0 && pfs->minode_table != pfs->inode_table) {
-            pak_write(mirror_page * kPageSize, inode, kInodePageSize);
+            pak_write(mirror_block * kBlockSize, inode, kInodePageSize);
         }
         flush();
     } else {
-        pak_read(table_page * kPageSize, inode, kInodePageSize);
+        pak_read(table_block * kBlockSize, inode, kInodePageSize);
     }
+    ctx->r2 = 0;
+}
+
+// s32 __osCheckPackId(OSPfs *pfs, __OSPackId *temp)
+// libultra's recovery path: find a valid ID among the four ID areas, copy it
+// over the others and hand it back. Returning PFS_ERR_ID_FATAL means the pak has
+// no usable header at all; a factory-formatted image always has one.
+extern "C" void __osCheckPackId_recomp(uint8_t* rdram, recomp_context* ctx) {
+    { static int n = 0; if (n++ < 8) { logf("pak low: CheckPackId call %d", n); } }
+    if (!pak_enabled()) {
+        ctx->r2 = PFS_ERR_NOPACK;
+        return;
+    }
+    u8* temp = _arg<1, u8*>(rdram, ctx);
+    if (temp == nullptr) {
+        ctx->r2 = -1;
+        return;
+    }
+    ensure_loaded();
+
+    int found = -1;
+    for (int area = 1; area < 4; area++) {
+        const uint8_t* host = g_image.data() + static_cast<size_t>(kPfsIdAreas[area]) * kBlockSize;
+        uint8_t view[32];
+        host_to_view(host, view, sizeof(view));
+        if (id_valid(view)) {
+            found = area;
+            break;
+        }
+    }
+    if (found < 0) {
+        ctx->r2 = PFS_ERR_ID_FATAL;
+        return;
+    }
+
+    const uint8_t* host = g_image.data() + static_cast<size_t>(kPfsIdAreas[found]) * kBlockSize;
+    for (int area = 0; area < 4; area++) {
+        if (area != found) {
+            std::memcpy(g_image.data() + static_cast<size_t>(kPfsIdAreas[area]) * kBlockSize, host, 32);
+        }
+    }
+    // temp is the guest's 32-byte buffer; the image already holds the RDRAM byte
+    // layout, so a direct copy gives the guest the same ID it read.
+    std::memcpy(temp, host, 32);
+    g_dirty = true;
+    flush();
     ctx->r2 = 0;
 }
 
