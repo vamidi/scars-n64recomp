@@ -1538,3 +1538,25 @@ settles at 24, `vis=1440`, 562 audio tasks - identical to pak-off.
 Note: in a 25 s run the game never called `osPfsIsPlug` or opened the pak image at
 all, so it only touches the pak when the player reaches a save/options flow. The
 file system itself remains unverified until a save is attempted.
+
+### Update 15: boot deadlock after the device-truth change, and the 2 ms poll
+
+Two regressions from the device-truth work, both fixed:
+
+1. **AI completions were gated on `is_game_started()`.** The audio driver waits for
+   its first completion before the game is "started", so gating the send on that
+   flag deadlocked the boot (5/5 runs stopped after the first display list). The
+   send now happens every retrace unconditionally.
+2. **The 2 ms completion poll is gone.** It fought the Windows timer granularity
+   (~15 ms) and dropped the retrace rate from ~55/s to ~9/s, which looked like the
+   game freezing after the title. Completions are derived from the real device
+   queue now, so one check per retrace is sufficient.
+
+Verified with `SCARS_CONTROLLER_PAK=1`: 4/4 runs boot, `vis=960` in 18 s (~53
+VI/s), audio tasks climbing 213 -> 364, `fb_avg` cycling 9 -> 36 -> 15 -> 13 -> 18
+-> 24.
+
+At the title the game is alive and idles on a static frame (`fb_avg` 24,
+`rsp` climbing), i.e. waiting for input. `SCARS_AUTO_CONFIRM` pulses **A** once a
+second, which is what drives it past that screen - so the button to press is A
+(Z on the keyboard or the pad's A), not Start.
