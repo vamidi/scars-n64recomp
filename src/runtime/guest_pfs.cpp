@@ -178,9 +178,16 @@ bool allocate_blocks(uint32_t bytes, uint32_t* start_out) {
     return false;
 }
 
+// Logs the outcome of each public call once, so a failing save can be traced
+// from the game's behaviour to the exact function that returned an error.
+static void note_result(const char* name, int32_t result) {
+    scars::logf("pfs %s -> %d", name, result);
+}
+
 } // namespace
 
 extern "C" int32_t osPfsInitPak_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"InitPak", &ctx->r2};
     (void) rdram;
     OSPfs* pfs = _arg<1, OSPfs*>(rdram, ctx);
     const int channel = _arg<2, int>(rdram, ctx);
@@ -211,6 +218,7 @@ extern "C" int32_t osPfsInitPak_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsFreeBlocks_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"FreeBlocks", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     int32_t* bytes_not_used = _arg<1, int32_t*>(rdram, ctx);
 
@@ -236,6 +244,7 @@ extern "C" int32_t osPfsFreeBlocks_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsNumFiles_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"NumFiles", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     int32_t* max_files = _arg<1, int32_t*>(rdram, ctx);
     int32_t* files_used = _arg<2, int32_t*>(rdram, ctx);
@@ -255,6 +264,7 @@ extern "C" int32_t osPfsNumFiles_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsAllocateFile_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"AllocateFile", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     const uint16_t company = static_cast<uint16_t>(_arg<1, uint32_t>(rdram, ctx));
     const uint32_t game = _arg<2, uint32_t>(rdram, ctx);
@@ -325,6 +335,7 @@ extern "C" int32_t osPfsAllocateFile_recomp(uint8_t* rdram, recomp_context* ctx)
 }
 
 extern "C" int32_t osPfsDeleteFile_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"DeleteFile", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     const uint16_t company = static_cast<uint16_t>(_arg<1, uint32_t>(rdram, ctx));
     const uint32_t game = _arg<2, uint32_t>(rdram, ctx);
@@ -353,6 +364,7 @@ extern "C" int32_t osPfsDeleteFile_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsFindFile_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"FindFile", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     const uint16_t company = static_cast<uint16_t>(_arg<1, uint32_t>(rdram, ctx));
     const uint32_t game = _arg<2, uint32_t>(rdram, ctx);
@@ -379,6 +391,7 @@ extern "C" int32_t osPfsFindFile_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsReadWriteFile_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"ReadWriteFile", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     const int32_t file_no = _arg<1, int32_t>(rdram, ctx);
     const uint8_t flag = static_cast<uint8_t>(_arg<2, uint32_t>(rdram, ctx));
@@ -419,6 +432,7 @@ extern "C" int32_t osPfsReadWriteFile_recomp(uint8_t* rdram, recomp_context* ctx
 }
 
 extern "C" int32_t osPfsFileState_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"FileState", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     const int32_t file_no = _arg<1, int32_t>(rdram, ctx);
     PfsState* state = _arg<2, PfsState*>(rdram, ctx);
@@ -450,6 +464,7 @@ extern "C" int32_t osPfsFileState_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsChecker_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"Checker", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     int32_t* corrupted_files = _arg<1, int32_t*>(rdram, ctx);
 
@@ -467,6 +482,7 @@ extern "C" int32_t osPfsChecker_recomp(uint8_t* rdram, recomp_context* ctx) {
 }
 
 extern "C" int32_t osPfsRepairId_recomp(uint8_t* rdram, recomp_context* ctx) {
+    struct ResultNote { const char* n; gpr* r; ~ResultNote() { note_result(n, static_cast<int32_t>(*r)); } } note{"RepairId", &ctx->r2};
     OSPfs* pfs = _arg<0, OSPfs*>(rdram, ctx);
     if (!available() || pfs == nullptr) {
         _return<int32_t>(ctx, PFS_ERR_NOPACK);

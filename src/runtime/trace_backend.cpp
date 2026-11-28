@@ -2,6 +2,7 @@
 #include "audio_hle.h"
 #include "audio_out.h"
 #include "guest_hw.h"
+#include "guest_pak.h"
 #include "scars_log.h"
 
 #include <atomic>
@@ -266,7 +267,12 @@ bool input_poll(int controller_num, uint16_t* buttons, float* x, float* y) {
 
 ultramodern::input::connected_device_info_t input_device_info(int controller_num) {
     (void) controller_num;
-    return {ultramodern::input::Device::Controller, ultramodern::input::Pak::None};
+    // The game learns whether a pak is inserted from the controller status byte,
+    // which the runtime derives from this field. Reporting None here made every
+    // pak probe fail no matter what the file system said.
+    const auto pak = guest_pak_enabled() ? ultramodern::input::Pak::ControllerPak
+                                        : ultramodern::input::Pak::None;
+    return {ultramodern::input::Device::Controller, pak};
 }
 
 // Diagnostic: dump OSMesgQueue state for the addresses in SCARS_QUEUES

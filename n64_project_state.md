@@ -1560,3 +1560,40 @@ At the title the game is alive and idles on a static frame (`fb_avg` 24,
 `rsp` climbing), i.e. waiting for input. `SCARS_AUTO_CONFIRM` pulses **A** once a
 second, which is what drives it past that screen - so the button to press is A
 (Z on the keyboard or the pad's A), not Start.
+
+### Update 16: the pak is detected from the controller status, not the file system
+
+Checked libultra's real `osPfsIsPlug` (`dkr-n64recomp/extern/dkr-decomp/libultra/src/io/pfsisplug.c`):
+
+```c
+if ((contData[channel].errno == 0) && ((contData[channel].status & CONT_CARD_ON) != 0))
+    bits |= (1 << channel);
+*pattern = bits;
+```
+
+So presence comes from the **controller status byte**, which the runtime builds in
+`ultramodern/src/input.cpp:__osContGetInitData`:
+
+```cpp
+data[controller].status = device_info.connected_pak != ultramodern::input::Pak::None;
+```
+
+Our `input_device_info` always returned `Pak::None` (and `ControllerPak` was
+commented out of the enum), so the controller itself always reported "no card" -
+the game showed "unable to use the pak for controller 1" no matter what the PFS
+layer did.
+
+Changes:
+- `input.hpp`: `ControllerPak` added to `Pak`.
+- `trace_backend.cpp`: `input_device_info` returns `ControllerPak` when the pak is
+  enabled.
+- The pak is now present by default (`SCARS_CONTROLLER_PAK=0` disables): the game's
+  "no pak" dialog path dereferences an uninitialised pointer in its own code
+  (`FUN_8025838c`, crash at `0x897382`) and takes the process down, so a pak-less
+  run is unstable.
+- Every public PFS call now logs its return value (`pfs InitPak -> 0`, ...).
+
+Status: the game still probes (`osPfsIsPlug` x4) and has not yet called
+`osPfsInitPak`, so the message may still appear. Next step is the *raw SI* path:
+the PIF response for the status request must carry `CONT_CARD_ON`, which is
+separate from `__osContGetInitData`.

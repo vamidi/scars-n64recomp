@@ -124,9 +124,13 @@ void pak_write(uint32_t address, const void* source, size_t size) {
 // "no pak". Reporting a pak now would turn a clean "continue without save" into
 // a save error. Set SCARS_CONTROLLER_PAK=1 to exercise the layer.
 bool pak_enabled() {
+    // Present by default: the game's "unable to use the pak" dialog path
+    // dereferences an uninitialised pointer in its own code and crashes, so a
+    // pak-less run is not just inconvenient, it is unstable. Set
+    // SCARS_CONTROLLER_PAK=0 to report no pak.
     static const bool enabled = [] {
         const char* value = std::getenv("SCARS_CONTROLLER_PAK");
-        return value != nullptr && std::strcmp(value, "0") != 0;
+        return value == nullptr || std::strcmp(value, "0") != 0;
     }();
     return enabled;
 }
@@ -287,7 +291,9 @@ extern "C" void osPfsIsPlug_recomp(uint8_t* rdram, recomp_context* ctx) {
     // froze the game at ~2 s whenever a pak was reported.
     PTR(OSMesgQueue) mq = _arg<0, PTR(OSMesgQueue)>(rdram, ctx);
     if (mq != NULLPTR) {
-        ultramodern::enqueue_external_message(mq, 0, false, false);
+        // The SI manager posts a non-zero completion message; a zero here reads as
+        // "the transfer failed" and the game then reports the pak as unusable.
+        ultramodern::enqueue_external_message(mq, 1, false, false);
     }
     ctx->r2 = 0;
 }
