@@ -2589,12 +2589,44 @@ default). Task #5 dry master, same real reference:
 The ramp moves in the right direction but is **not** the ABI's table copy, so
 it stays opt-in.
 
+### Continuation: SETVOL slot map decoded and applied
+
+The true SETVOL handler entry is IMEM **`0x328`** (the earlier `0x3A8` hit was
+the shared copy loop 0x80 into it). Hooking `0x328` for task #5's SETVOLs
+(cmd 408-412) shows the handler writing the **parameter block at `t8=0x360`**:
+
+```
+flags 6 -> block +6  (0x0955)   left dry volume
+flags 4 -> block +8  (0x0937)   right dry volume
+flags 8 -> block +?  (0x7FFF)   aux volume
+flags 0/2 -> block +0x14/16, value 0xBDAF (a ramp-table pointer, not a volume)
+```
+
+The HLE had used `vol[2]` as the left dry gain; slot 2 is a **ramp pointer**,
+which is why the left was wrong/asymmetric. Applying the decoded map:
+
+- left dry = `vol[6]`, right dry = `vol[4]`, aux = `vol[8]`;
+- the real dry product is half the naive Q15 `>>15` (slot 4 = 0x0E48 measures
+  2324 RMS in hardware vs 4616 with `>>15`), so the dry product now shifts 16.
+
+Measured task #5 dry master (same real reference):
+
+| | left corr / RMS | right corr / RMS |
+|---|---|---|
+| before | 0.128 / 6109 | 0.187 / 4617 |
+| after slots 6/4 + >>16 | **0.167 / 5162** | **0.205 / 4396** |
+| real | — / 2324 | — / 2324 |
+
+Level is still ~2.2x and correlation is still low, so the **per-voice/ramp
+table** (the 0xBDAF pointers from slots 0/2, and the late SETVOL table) remains.
+The exact-ucode runtime route is still not viable without boot/prologue
+integration.
+
 ### Next
 
-Hook the true SETVOL handler entry (not `0x3A8`, which is a common copy
-routine) and follow its table pointer; implement the DMEM volume-table copy and
-feed those per-sample values to ENVMIXER. The dry-master correlation remains the
-regression gate.
+Decode the ramp table behind the slot 0/2 `0xBDAF` pointers (it is per-voice,
+not the global dry gain) and apply it in ENVMIXER; then re-check the dry-master
+correlation. The dry-master correlation/RMS pair remains the regression gate.
 
 ---
 

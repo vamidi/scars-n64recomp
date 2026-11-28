@@ -363,10 +363,12 @@ void cmd_envmixer(uint32_t samples) {
     }
     const int16_t* source = sample_ptr(g_engine.in);
 
-    const int32_t left_gain = g_engine.vol[0x2] != 0 ? g_engine.vol[0x2]
-                            : (g_engine.vol[0x6] != 0 ? g_engine.vol[0x6] : 0);
-    const int32_t right_gain = g_engine.vol[0x4] != 0 ? g_engine.vol[0x4]
-                             : (g_engine.vol[0x6] != 0 ? g_engine.vol[0x6] : 0);
+    // SETVOL slot map, decoded from the real handler at 0x1328 (IMEM 0x328):
+    // flags 6 -> left dry volume, 4 -> right dry volume, 8 -> aux. Slots 0/2
+    // carry a ramp-table pointer in word 1, not a volume, so they are not
+    // dry gains.
+    const int32_t left_gain = g_engine.vol[0x6];
+    const int32_t right_gain = g_engine.vol[0x4];
     // The aux pair is the reverb send.  POLEF is stubbed, so apply a fixed
     // return loss here instead of the unwritten filter's attenuation.
     // Reverb return level, disabled by default.
@@ -430,8 +432,11 @@ void cmd_envmixer(uint32_t samples) {
         const int32_t sample = source[i];
         const int32_t left_now = ramp_enabled ? ramp(left_gain, left_target, i) : left_gain;
         const int32_t right_now = ramp_enabled ? ramp(right_gain, right_target, i) : right_gain;
-        left[i] = clamp16(left[i] + ((sample * left_now) >> 15));
-        right[i] = clamp16(right[i] + ((sample * right_now) >> 15));
+        // The real ENVMIXER's Q15 volume against the Q15 sample lands at half
+        // the naive >>15 result (measured: slot 4 = 0x0E48 gives 2324 RMS in
+        // hardware, 4616 with >>15 here), so the dry product shifts by 16.
+        left[i] = clamp16(left[i] + ((sample * left_now) >> 16));
+        right[i] = clamp16(right[i] + ((sample * right_now) >> 16));
         if (aux_gain != 0) {
             if (aux_left != nullptr) {
                 aux_left[i] = clamp16(aux_left[i] + ((sample * aux_gain) >> 15));
