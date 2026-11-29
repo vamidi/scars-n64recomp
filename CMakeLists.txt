@@ -161,6 +161,8 @@ if(TARGET RSPRecomp AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp/rsp/aspMain.t
     add_custom_target(generate-rsp
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_BINARY_DIR}/../generated_rsp"
         COMMAND $<TARGET_FILE:RSPRecomp> "${CMAKE_CURRENT_SOURCE_DIR}/recomp/rsp/aspMain.toml"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_rsp_labels.py"
+                "${CMAKE_BINARY_DIR}/../generated_rsp/aspMain.cpp"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         DEPENDS RSPRecomp
         COMMENT "RSPRecomp: recomp/rsp/aspMain.toml -> build/generated_rsp/aspMain.cpp"
