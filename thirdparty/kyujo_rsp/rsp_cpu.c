@@ -213,7 +213,7 @@ static int sTraceWrites = 0;
 
 static uint32_t ld8(uint32_t a) { return R.dmem[a & 0xFFF]; }
 static void st8(uint32_t a, uint32_t v) {
-    if (sTraceWrites > 0 && (a & 0xFFF) >= 0x700) {
+    if (sTraceWrites > 0 && (a & 0xFFF) >= 0x5C0) {
         fprintf(stderr, "WR %03X=%02X\n", a & 0xFFF, v & 0xFF);
         sTraceWrites--;
     }
@@ -1063,20 +1063,6 @@ static unsigned int host_rsp_run_inner(void)
     for (;;) {
         uint32_t pc = R.pc;
         if (sHooks && pc == 0x108) {
-            /* After the INTERLEAVE command has run, its output lives at the
-             * SETBUFF out offset (0x140 relative to the 0x5C0 work area). Dump
-             * that chunk so the interleaved stereo pairs can be inspected
-             * before the final RDRAM DMA. */
-            if (sPrevOp == 0x0D && getenv("SCARS_RSP_DUMP_INTERLEAVE") != NULL) {
-                static int out_count = 0;
-                if (out_count < 4) {
-                    char name[64];
-                    snprintf(name, sizeof name, "rsp_il_out_%d.bin", out_count);
-                    FILE* f = fopen(name, "wb");
-                    if (f) { fwrite(R.dmem + 0x700, 1, 0x280, f); fclose(f); }
-                    out_count++;
-                }
-            }
             FILE* cf = fopen("rsp_cmds.txt", "a");
             sLastOp = (R.gpr[26] >> 24) & 0xFF;
             if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_STORES") != NULL) {
@@ -1095,25 +1081,22 @@ static unsigned int host_rsp_run_inner(void)
                 fprintf(cf, "%08X %08X -> %04X\n", R.gpr[26], R.gpr[25], R.gpr[2]);
                 fclose(cf);
             }
-            /* Diagnostic: dump the two source buffers of an INTERLEAVE (0x0D)
-             * before the ucode merges them. If they are already identical the
-             * ENVMIXER is collapsing the image, not the interleave. */
-            if (sLastOp == 0x0D && getenv("SCARS_RSP_DUMP_INTERLEAVE") != NULL) {
-                static int dump_count = 0;
-                if (dump_count < 4) {
-                    const uint32_t in_r = (R.gpr[25] >> 16) & 0xFFFFu;
-                    const uint32_t in_l = R.gpr[25] & 0xFFFFu;
-                    char name[64];
-                    snprintf(name, sizeof name, "rsp_il_L_%d.bin", dump_count);
-                    FILE* f = fopen(name, "wb");
-                    if (f) { fwrite(R.dmem + ((0x5C0u + in_l) & 0xFFF), 1, 0x400, f); fclose(f); }
-                    snprintf(name, sizeof name, "rsp_il_R_%d.bin", dump_count);
-                    f = fopen(name, "wb");
-                    if (f) { fwrite(R.dmem + ((0x5C0u + in_r) & 0xFFF), 1, 0x400, f); fclose(f); }
-                    dump_count++;
-                }
-            }
             sPrevOp = sLastOp;
+        }
+        /* Correct INTERLEAVE output dump: the game's 0x0D handler is ROM text
+         * 0x30C (IMEM 0x38C, table entry 0x138C) and returns through IMEM
+         * 0x404. Its SETBUFF out is 0 for the AI chunks, so the stereo result
+         * lives at DMEM 0x5C0 (0x280 bytes), not at 0x700. */
+        if (sHooks && pc == 0x404 && (R.gpr[26] >> 24) == 0x0D &&
+            getenv("SCARS_RSP_DUMP_INTERLEAVE") != NULL) {
+            const uint32_t in_r = (R.gpr[25] >> 16) & 0xFFFFu;
+            const uint32_t in_l = R.gpr[25] & 0xFFFFu;
+            FILE* f = fopen("rsp_il_out.bin", "wb");
+            if (f) { fwrite(R.dmem + 0x5C0, 1, 0x280, f); fclose(f); }
+            f = fopen("rsp_il_R.bin", "wb");
+            if (f) { fwrite(R.dmem + ((0x5C0u + in_r) & 0xFFF), 1, 0x140, f); fclose(f); }
+            f = fopen("rsp_il_L.bin", "wb");
+            if (f) { fwrite(R.dmem + ((0x5C0u + in_l) & 0xFFF), 1, 0x140, f); fclose(f); }
         }
         if (sHooks && (pc == 0x080 || pc == 0x0E4 || pc == 0x328 || pc == 0x3A8 || pc == 0xBB8 ||
                        pc == 0xEA4 || (pc == 0x118 && sLastOp == 3)) &&

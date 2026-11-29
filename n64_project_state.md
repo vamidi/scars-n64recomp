@@ -3127,3 +3127,75 @@ or the AI interrupt as a VI event.
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks are
 committed first, then the superproject; measure before fixing. Enabling
 `SCARS_KYUJO_RSP` makes the distribution GPL-3.0.
+
+---
+
+## Session 19 - 2026-11-29 - exact audio: interleave is correct; the 0x700 dump was wrong
+
+### Correction to session 18
+
+The `0x0D` INTERLEAVE handler is **not** writing at DMEM `0x700`. Its SETBUFF
+`out` is `0` for the AI chunks (`08 08000000 000000xx`), so the handler writes
+at `0x5C0 + out = 0x5C0`; the following `SAVEBUFF` copies `0x5C0` to the AI
+buffer (`0x38980`, ...). The old diagnostic read `0x700` (the *next* chunk's
+staging area / stale data), which is why it looked mono. Dump the output after
+the handler returns (IMEM `0x404`), not at `0x700`.
+
+### The interleave, LQV/SSV and DMA are correct
+
+- Handler: ROM text `0x30C`..`0x384` -> IMEM `0x38C`..`0x404`; table entry
+  `0x138C` for opcode `0x0D` (verified live at the dispatcher, IMEM `0x108`).
+- The two `LQV`s load `0x5C0+inR = 0xA00` and `0x5C0+inL = 0xB40`; a run with
+  non-silent, distinct sources produced a correct stereo output at `0x5C0`
+  (L/R correlation 0.65-0.76, out even/odd identical to the sources).
+- The 16 `SSV`s alternate `vt=1/vt=2`, elements `0,2,..,14`, offsets `0..15`:
+  `out[2i]=R[i]`, `out[2i+1]=L[i]`. `sp_dma_copy` then copies `0x280` bytes to
+  RDRAM (`dram=038980..039880`), and `osAiSetNextBuffer` receives exactly those
+  buffers (`0x36980/0x38980/0x3A980`, 3968 bytes). Nothing is misplaced.
+- The two loaded vectors are identical only when `0xA00` and `0xB40` are
+  identical: the collapse is upstream of INTERLEAVE.
+
+### Where the collapse really is
+
+The exact mix arrives at the interleave already near-mono:
+
+- The entry param block (`t8=0x360`) is `in/out/count` plus `aux_in/aux_L/aux_R`.
+  For the race voice: `out=0x0A40`, `aux_L=0x0CC0`, `aux_R=0x0E00`, dry
+  `+6=0x0955`, `+8=0x0937` (1.3% apart).
+- The `0x0A` window-copy handler (ROM text `0x38C`, IMEM `0x40C`) copies
+  `aux_R -> aux_L` (`0A000800 06C00040`): it makes the two main-bus inputs
+  equal before the two `0x0C` MIXERs read them. Skipping this handler raises
+  the captured L/R correlation from **0.9999 to 0.9292** (same deterministic
+  script), so it is a major contributor to the mono image.
+- The dry L/R leave the `ENVMIXER` only ~0.02-0.03% apart even though the
+  parameter block's left/right dry amounts differ by ~1.2%, i.e. the exact
+  envelope/mix path is also collapsing the two channels. The HLE does not use
+  that parameter block at all: it applies the SETVOL slots (`0x955/0x937`) and a
+  fixed 0.24 reverb return, so it stays stereo.
+
+The interpreter's load/store decode is not the fault. Verified against the
+reference (cxd4 `su.c`) and the ROM's actual forms: `LSV/SSV` (e=14),
+`LLV/SLV` (e=0, off*4), `LDV/SDV` (off*8), `LQV/SQV` (off*16, byte element),
+`LRV/SRV` (off*16, right-aligned `addr&15`; the POLEF state uses `base-2`
+steps, e.g. `0x4DE`, so it is not a no-op). The live dispatch table maps
+`0x0D -> 0x138C` (interleave), `0x09 -> 0x1328` (SETVOL), `0x0A -> 0x140C`
+(window copy), which is consistent with the ROM text.
+
+### Tooling fixed
+
+`tools/rsp_verify/main.c` was byte-swapping RDRAM before handing it to the
+interpreter, but `sp_dma_copy` expects the runtime's host word-swapped layout
+(`guest byte A = host byte A^3`). With RDRAM double-swapped, the boot ucode
+DMA loaded garbage and the verifier aborted at IMEM `0x080`. RDRAM now stays
+in the host layout and the verifier runs the real task to BREAK (~121k steps).
+The same task then shows the exact DMEM `0xA00/0xB40/0xC80/0xDC0` all equal
+(near-mono) while the HLE's four buffers are distinct.
+
+### Status (honest)
+
+Not fixed yet. The interleave, the 16 SSV stores, the DMA and the
+`osAiSetNextBuffer` buffer all check out; the mono image is produced by the
+game's own `0x0A` window copy plus the `ENVMIXER` envelope/mix. The next step
+is the `ENVMIXER` envelope arithmetic (the parameter block at RDRAM
+`0x58090/0x580E0`; its last quad holds the dry/aux amounts), not the vector
+load/store forms. The HLE remains the default/plausible path.

@@ -113,7 +113,9 @@ int main(int argc, char** argv) {
     memcpy(imem, dram + boot, boot_size < 0x1000 ? boot_size : 0x1000);
 
     swap_words(dmem, dmem_size);
-    swap_words(dram, dram_size);
+    /* RDRAM stays in the runtime's host (word-swapped) layout: sp_dma_copy is
+     * built for that layout (guest byte A is host byte A^3). Only the IMEM
+     * image handed to the interpreter is converted to guest byte order. */
     swap_words(imem, 0x1000);
     g_dram = dram;
 
@@ -135,7 +137,6 @@ int main(int argc, char** argv) {
     // Hand the memories back in the runtime's host (word-swapped) layout.
     swap_words(dmem, dmem_size);
     swap_words(imem, 0x1000);
-    swap_words(dram, dram_size);
     write_file("rsp_dmem.bin", dmem, dmem_size);
     write_file("rsp_rdram.bin", dram, dram_size);
     return 0;
