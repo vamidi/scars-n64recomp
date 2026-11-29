@@ -172,6 +172,7 @@ endif()
 if(TARGET N64RecompCLI AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/recomp/scars.toml")
     add_custom_target(recompile
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${SCARS_GENERATED_DIR}"
+        COMMAND python "${CMAKE_CURRENT_SOURCE_DIR}/tools/patch_symbols.py" "${CMAKE_CURRENT_SOURCE_DIR}/build/symbols/scars.symbols.toml"
         COMMAND $<TARGET_FILE:N64RecompCLI> "${CMAKE_CURRENT_SOURCE_DIR}/recomp/scars.toml"
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
         DEPENDS N64RecompCLI

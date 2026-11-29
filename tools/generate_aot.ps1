@@ -80,11 +80,15 @@ if (-not (Test-Path $n64symExe)) {
 & $n64symExe $rom -s -f default -o $n64symOut | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "n64sym failed ($LASTEXITCODE)" }
 
-Write-Host "[3/4] Merging names into the symbols TOML"
+Write-Host "[3/5] Merging names into the symbols TOML"
 & python (Join-Path $root "tools\merge_symbols.py") $symbolsToml $n64symOut | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "merge_symbols.py failed ($LASTEXITCODE)" }
 
-Write-Host "[4/4] N64Recomp translation"
+Write-Host "[4/5] Adding functions Ghidra missed"
+& python (Join-Path $root "tools\patch_symbols.py") $symbolsToml | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "patch_symbols.py failed ($LASTEXITCODE)" }
+
+Write-Host "[5/5] N64Recomp translation"
 Get-ChildItem $generatedDir -File -ErrorAction SilentlyContinue | Remove-Item -Force
 & $Recompiler (Join-Path $root "recomp\scars.toml") | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "N64Recomp failed ($LASTEXITCODE)" }

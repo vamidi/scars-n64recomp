@@ -2933,25 +2933,62 @@ This is the full race-length audio result: no drift and no steady-state
 under-runs. A separate exact cup-race capture ran 107.87 s / 2625 buffers with
 no fatal.
 
-### Blockers found (game/port side, not audio)
+### Missing function fixed (game side)
 
-1. **Missing recompiled function.** The cup path calls `0x80252160`; the
-   recompiler answers `Failed to find function at 0x80252160` and the process
-   ends. It appears during a long race (~4.5 min) and during a cup round
-   transition. The address is not in `build/symbols/scars.symbols.toml` nor in
-   the generated corpus, so the symbol map/overlay needs that entry before a
-   full cup can complete.
-2. **Random race-load ACCESS_VIOLATION.** About half of the runs that press A
+The cup path called `0x80252160`; the recompiler answered `Failed to find
+function at 0x80252160`. The address is the start of a real function that
+Ghidra missed because it is reached only through a pointer. A ROM disassembly
+shows the gap `0x80252160..0x80252D30` holds three functions, with prologues at
+`0x80252160`, `0x802527C0`, `0x80252C58` and matching `jr $ra` returns at
+`0x802527BC`, `0x80252C54`, `0x80252D28`:
+
+| function | vram | size |
+|---|---|---|
+| `FUN_80252160` | 0x80252160 | 0x660 |
+| `FUN_802527C0` | 0x802527C0 | 0x498 |
+| `FUN_80252C58` | 0x80252C58 | 0x0D8 |
+
+`tools/patch_symbols.py` adds these to the symbols TOML (idempotent); both
+`tools/generate_aot.ps1` and the CMake `recompile` target run it before
+N64Recomp. With the patch the function count goes 841 -> 844 and the failure
+is gone: a 489 s exact run completed with no `Failed to find function` and no
+crash.
+
+### Exact run after the patch (measured)
+
+| metric | value |
+|---|---|
+| captured audio | 10,792,320 frames / 489.45 s |
+| supply | **22,050.00 frames/s** |
+| buffers | 12,236 (12,016 x 1760 samples, 220 x 1984) |
+| under-runs | 86 events / 10,240 frames (0.46 s), all early; none later |
+| queue cap | 1 drop, no fatal |
+
+The race was still running at 8 minutes (the no-steer car does not finish its
+laps), so this validates the audio and the missing-function path, not a
+completed race yet.
+
+### Remaining blockers (game side)
+
+1. **Random race-load ACCESS_VIOLATION.** About half of the runs that press A
    through the menus crash in generated game code at race start (different
    call sites each time). Start-only menus avoid it most of the time.
-3. **The car does not finish without a real driving line.** Holding A keeps
+2. **The car does not finish without a real driving line.** Holding A keeps
    the clock and engine audio going, but with no steering the car never
-   completes the laps before the missing-function path. A first analogue
-   steering entry (`2400-60000/180:SR:120,2520-60000/180:SL:60`) is supported
-   but was not tuned to a track.
-4. **Retire works, but does not bypass (1).** Pause then `DOWN x3`, `A`, `A`
-   selects RETIRE; it advanced one cup round and then hit the missing
-   function during the next round's loading/standings.
+   completes the laps. A first analogue steering entry
+   (`2400-60000/180:SR:120,2520-60000/180:SL:60`) is supported but was not
+   tuned to a track. A race that never finishes also never reaches the results
+   screen, so a cup cannot advance by finishing yet.
+3. **Retire works.** Pause then `DOWN x3`, `A`, `A` selects RETIRE; with the
+   symbol patch the next round now loads instead of exiting. This is the
+   deterministic way to walk the cup rounds until a driving line exists.
+
+### Earlier blockers (kept for the record)
+
+- `0x80252160` missing function: fixed above.
+- VI-origin-only stall dump freezing healthy static screens: fixed by
+  requiring the RSP counter to be static too and gating the dump behind
+  `SCARS_STALL_DUMP=1`.
 
 ### Diagnostic fix
 
@@ -2967,16 +3004,17 @@ finish instead of hanging at the first static screen.
 ## HANDOVER - resume here (session 17 end)
 
 Working: boot, menus, cup select, race, Controller Pak saving, scheduler, HLE
-fallback, exact-aspMain audio. Exact audio is validated over a 159 s race at
-22,050.49 frames/s with 84 ms of under-run (all at start) and no drift. The
-deterministic input script reaches Carbon Cup/Aztec and drives with A.
+fallback, exact-aspMain audio. Exact audio is validated over a 489 s run at
+22,050.00 frames/s with 0.46 s of under-run (all early) and no drift. The
+missing function `0x80252160` is fixed (three added symbols; 841 -> 844
+functions). The deterministic input script reaches Carbon Cup/Aztec and drives
+with A; retire advances cup rounds.
 
-Open (game side, blocking a full cup):
-- recompile/locate `0x80252160` (missing overlay/function) so a cup round
-  transition and the ~4.5 min race path can run;
-- the random race-load ACCESS_VIOLATION when A is pressed through the menus;
+Open (game side, blocking a completed cup):
 - a track-following steering entry (analogue stick support is in place) so the
-  car finishes laps instead of idling into the missing-function path.
+  car finishes laps; a no-steer car runs indefinitely and never reaches the
+  results screen;
+- the random race-load ACCESS_VIOLATION when A is pressed through the menus.
 
 Open (audio side): the HLE's 0.2 mix correlation (level matched); the exact
 backend's post-load queue cushion is ~200 ms (no under-runs).
