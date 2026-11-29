@@ -230,7 +230,9 @@ public:
         // use the compiled-in defaults.
         app_config.useConfigurationFile = false;
 
+        logf("RT64: creating Application (Vulkan via NXVK)");
         application_ = std::make_unique<RT64::Application>(core, app_config);
+        logf("RT64: Application created; calling setup");
         const auto config = ultramodern::renderer::get_graphics_config();
         apply_config(*application_, config);
         application_->userConfig.developerMode = developer_mode;
@@ -243,6 +245,7 @@ public:
         thread_id = window_handle.thread_id;
 #endif
         setup_result = map_setup_result(application_->setup(thread_id));
+        logf("RT64: setup result %d", static_cast<int>(setup_result));
         if (setup_result != ultramodern::renderer::SetupResult::Success) {
             logf("RT64 setup failed (result %d)", static_cast<int>(setup_result));
             application_.reset();

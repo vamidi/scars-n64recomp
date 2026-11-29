@@ -307,6 +307,7 @@ ultramodern::renderer::WindowHandle sdl_create_window(void* gfx_data) {
 #ifdef __SWITCH__
     // ultramodern only needs a non-null handle to select the "window provided"
     // path; the RT64 window TU ignores it and presents into nwindowGetDefault.
+    logf("window: no desktop SDL window; RT64 will use the VI window");
     return reinterpret_cast<SDL_Window*>(static_cast<uintptr_t>(1));
 #endif
     if (g_window == nullptr) {

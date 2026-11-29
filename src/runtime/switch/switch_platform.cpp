@@ -98,22 +98,15 @@ void log_memory() {
     u64 heap_size = 0;
     u64 aslr_addr = 0;
     u64 aslr_size = 0;
-    svcGetSystemInfo(&total, SystemInfoType_TotalPhysicalMemorySize, 0, 0);
-    svcGetSystemInfo(&used, SystemInfoType_UsedPhysicalMemorySize, 0, 0);
-    svcGetInfo(&heap_addr, InfoType_HeapRegionAddress, 0, 0);
-    svcGetInfo(&heap_size, InfoType_HeapRegionSize, 0, 0);
-    svcGetInfo(&aslr_addr, InfoType_AslrRegionAddress, 0, 0);
-    svcGetInfo(&aslr_size, InfoType_AslrRegionSize, 0, 0);
-    std::fprintf(stderr,
-                 "[switch] memory: total=%llu MiB used=%llu MiB heap=0x%llX+%llu MiB "
-                 "aslr=0x%llX+%llu MiB applet=%d\n",
-                 (unsigned long long)(total / (1024ULL * 1024ULL)),
-                 (unsigned long long)(used / (1024ULL * 1024ULL)),
-                 (unsigned long long)heap_addr, (unsigned long long)(heap_size / (1024ULL * 1024ULL)),
-                 (unsigned long long)aslr_addr, (unsigned long long)(aslr_size / (1024ULL * 1024ULL)),
-                 static_cast<int>(appletGetAppletType()));
-    scars::logf("switch memory: total=%llu MiB used=%llu MiB heap=0x%llX+%llu MiB "
-                "aslr=0x%llX+%llu MiB applet=%d",
+    // Process-relative values (the applet's own budget), not system-wide.
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&heap_addr, InfoType_HeapRegionAddress, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&heap_size, InfoType_HeapRegionSize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&aslr_addr, InfoType_AslrRegionAddress, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&aslr_size, InfoType_AslrRegionSize, CUR_PROCESS_HANDLE, 0);
+    scars::logf("switch memory: process_total=%llu MiB process_used=%llu MiB "
+                "heap=0x%llX+%llu MiB aslr=0x%llX+%llu MiB applet=%d",
                 (unsigned long long)(total / (1024ULL * 1024ULL)),
                 (unsigned long long)(used / (1024ULL * 1024ULL)),
                 (unsigned long long)heap_addr, (unsigned long long)(heap_size / (1024ULL * 1024ULL)),

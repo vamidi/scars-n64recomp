@@ -150,6 +150,13 @@ int main(int argc, char** argv) {
     scars::log_open_file((exe_dir / "scars-log.txt").string().c_str());
 #ifdef __SWITCH__
     scars::switch_platform::log_memory();
+    // RT64, plume and NXVK report through stderr; a homebrew applet has no
+    // visible console, so mirror both streams to the SD card before any of
+    // them run. Our own logf() also mirrors to scars-log.txt.
+    std::freopen("sdmc:/switch/scars/stdout.log", "w", stdout);
+    std::freopen("sdmc:/switch/scars/stderr.log", "w", stderr);
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    std::setvbuf(stderr, nullptr, _IONBF, 0);
 #endif
     // Generated and runtime code prints progress with printf; keep it unbuffered
     // so a fault does not swallow the last lines.
