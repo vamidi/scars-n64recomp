@@ -2708,22 +2708,29 @@ but it needs the combined boot+main image and correct base plumbing, not a
 
 ### Measured
 
-10 s focused run with the interpreter backend:
+The first version copied the whole 8 MiB RDRAM to a big-endian shadow and back
+per task (16 MiB/task). That was the real cost: 127 tasks / 10 s, ~11.7k
+frames/s, 64 under-runs.
 
-- 127 audio tasks, 127 AI completions, no interpreter fatal;
-- `audio_capture.pcm` 662,656 bytes;
-- throughput ~11,664 frames/s vs the 22,050 Hz device, **64 underruns**.
+The DMA in `sp_shared.h` is now **byte-swapped in place**: the guest byte at
+address A is the runtime host byte at `A ^ 3`, so the shadow and both copies are
+gone. Same 10 s focused run:
 
-The audio is the ucode's own MIXER/ENVMIXER/POLEF output by construction. The
-under-runs are a performance issue (8 MiB shadow + interpreter per task), not a
-correctness one; the HLE remains the default and real-time path.
+- **220 audio tasks** in 10 s, no interpreter fatal;
+- interpreter time **0.4-1.1 ms/task**, **60k-126k steps** (`SCARS_RSP_PROFILE=1`);
+- throughput **21,480 frames/s** vs the 22,050 Hz device, 44 ms queued;
+- `audio_capture.pcm` 872,960 bytes;
+- **109 under-runs remain** — with the interpreter at ~1 ms/task, these are the
+  AI/audio-output queue pacing, not the interpreter or the shadow.
+
+The HLE path has the same class of under-runs (44-88 in earlier logs), so the
+remaining gap is in the shared audio output/AI pacing, not the exact backend.
 
 ### Notes
 
-- The Naive 0.2-correlation HLE is unchanged; this backend is the reference/
-  optional exact path.
-- The shadow swap and interpreter cost are the next optimization if this becomes
-  the default.
+- The audio is the ucode's own MIXER/ENVMIXER/POLEF output by construction.
+- The shadow swap is removed; only the 4 KiB DMEM is swapped per task.
+- The next step for under-runs is `audio_out`/AI queue pacing, not the RSP.
 
 ---
 

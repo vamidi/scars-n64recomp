@@ -7,6 +7,9 @@
 #include <stdint.h>
 
 extern unsigned char* g_dram;
+// The host RDRAM stores guest big-endian bytes word-swapped: guest byte A is
+// host byte A ^ 3. sp_dma_copy uses this to avoid a full shadow copy.
+#define SP_DRAM_BYTE_SWAPPED 1
 
 static inline int host_game_range_ok(unsigned int address, unsigned int length) {
     return ((address & 0x1FFFFFFFu) + length) <= 0x800000u;

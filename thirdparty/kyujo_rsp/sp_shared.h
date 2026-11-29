@@ -81,7 +81,9 @@ static inline void sp_dma_copy(unsigned char *dmem, unsigned char *imem, unsigne
     unsigned int rows = ((lenreg >> 12) & 0xFF) + 1;
     unsigned int skip = (lenreg >> 20) & 0xFF8;
     unsigned int da = *dram_addr & ~7u;                     /* the DRAM address of the current row */
+#ifndef SP_DRAM_BYTE_SWAPPED
     unsigned char *dram;
+#endif
     unsigned int r, i;
 
     for (r = 0; r < rows; r++) {
@@ -101,10 +103,16 @@ static inline void sp_dma_copy(unsigned char *dmem, unsigned char *imem, unsigne
             mem_off = (mem_off + row_len) & 0xFFF;
             continue;
         }
+#ifndef SP_DRAM_BYTE_SWAPPED
         dram = SP_DRAM_PTR(da);
+#endif
         for (i = 0; i < row_len; i++) {
             unsigned char *m = &mem[(mem_off + i) & 0xFFF];
+#ifdef SP_DRAM_BYTE_SWAPPED
+            if (to_sp) *m = g_dram[(da + i) ^ 3]; else g_dram[(da + i) ^ 3] = *m;
+#else
             if (to_sp) *m = dram[i]; else dram[i] = *m;
+#endif
         }
         mem_off = (mem_off + row_len) & 0xFFF;
         da += row_len + skip;
