@@ -2950,9 +2950,22 @@ shows the gap `0x80252160..0x80252D30` holds three functions, with prologues at
 
 `tools/patch_symbols.py` adds these to the symbols TOML (idempotent); both
 `tools/generate_aot.ps1` and the CMake `recompile` target run it before
-N64Recomp. With the patch the function count goes 841 -> 844 and the failure
-is gone: a 489 s exact run completed with no `Failed to find function` and no
-crash.
+N64Recomp. That fixed the first failure (function count 841 -> 844), but a
+resumed cup run then hit a **second** missed handler at `0x80250048`.
+
+The handlers are entries in a state table at ROM `0x802AC200` (found by
+searching the ROM for the pointer values). The same table lists four more
+functions Ghidra missed:
+
+| function | vram | size |
+|---|---|---|
+| `FUN_802494F4` | 0x802494F4 | 0x29C |
+| `FUN_80250048` | 0x80250048 | 0x1D8 |
+| `FUN_80250688` | 0x80250688 | 0x5DC |
+| `FUN_80250C64` | 0x80250C64 | 0x2B4 |
+
+With all seven entries the function count is **848**; a 450 s rerun completed
+with no `Failed to find function` and no crash.
 
 ### Exact run after the patch (measured)
 

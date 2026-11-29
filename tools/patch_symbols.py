@@ -23,6 +23,12 @@ import tomllib
 
 FUNCTIONS = [
     # name, vram, size
+    # State-handler table at 0x802AC200 (found by searching the ROM for the
+    # pointer values). Three more handlers are in the gap 0x80252160..0x80252D30.
+    ("FUN_802494F4", 0x802494F4, 0x29C),
+    ("FUN_80250048", 0x80250048, 0x1D8),
+    ("FUN_80250688", 0x80250688, 0x5DC),
+    ("FUN_80250C64", 0x80250C64, 0x2B4),
     ("FUN_80252160", 0x80252160, 0x660),
     ("FUN_802527C0", 0x802527C0, 0x498),
     ("FUN_80252C58", 0x80252C58, 0x0D8),
