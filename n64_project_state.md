@@ -3041,3 +3041,89 @@ or the AI interrupt as a VI event.
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks are
 committed first, then the superproject; measure before fixing. Enabling
 `SCARS_KYUJO_RSP` makes the distribution GPL-3.0.
+
+---
+
+## Session 18 - 2026-11-29 - audio content: exact backend collapses L/R
+
+### Correction to session 17
+
+Steering **does** work with W/A/S/D (the keyboard fallback maps them to the
+analogue stick), **C** uses an item and **E** jumps. Races finish and the cup
+progresses. The "the car never finishes" result was my no-steer automation,
+not the game; a full cup was not reached because the script did not drive.
+
+### Measured: the exact output is mono and clipped
+
+Same deterministic run (`1200-1900/60:START:10,2400-60000/60:A:50`), first
+60 s of exact audio versus 44 s of HLE audio:
+
+| | exact | HLE | reference |
+|---|---|---|---|
+| RMS | 0.268 | 0.067 | 0.079 |
+| peak | 1.000 (0.47% clipped) | 0.829 | 0.540 |
+| L/R correlation | **1.000** | 0.321 | 0.600 |
+| spectral flatness | 0.518 | 0.546 | 0.026 |
+| zero-crossing rate | 0.162 | 0.186 | 0.090 |
+
+The exact L/R are effectively the same signal (mean |L-R| = 50, ~0.15% FS)
+and the mix is ~12 dB hotter than the HLE. That is the "wrong sounds": mono,
+overloaded and clipping.
+
+### Where it collapses
+
+The aspMain command list is correct. The state table/decoded commands show:
+
+- `ENVMIXER` sources at DMEM `0x0A00` (R) and `0x0B40` (L) are **stereo**:
+  correlation 0.68-0.71, right RMS ~40% higher (the real mix).
+- The `INTERLEAVE` command (`0x0D`) has `inR=0x440`, `inL=0x580` — distinct
+  buffers, so the game asks for stereo.
+- The **interleaved output** at DMEM `0x700` (SETBUFF out = 0x140) is already
+  **mono**: L/R correlation 0.995-0.9997, equal RMS.
+
+So the exact ucode's INTERLEAVE stage is collapsing the two source buffers
+under the interpreter, before the RDRAM DMA or the host playback. The scalar
+store trace of that handler shows an initial SSV clear of `0x5C0..`; the
+interleave's own writes are vector stores (not yet captured in the trace).
+The next step is to trace/compare those vector stores (SQV/SDV/SSV) in the
+0x0D handler and fix the interpreter's access form, then re-measure.
+
+`tools/audio_compare.py` cannot prove this alone because the 40 s reference is
+a different passage; the exact-vs-HLE comparison and the DMEM dumps are the
+evidence above.
+
+### Diagnostics left in the tree
+
+`rsp_cpu.c`, behind environment variables and off by default:
+
+- `KYUJO_RSP_HOOKS=1`: command log + DMEM dumps.
+- `SCARS_RSP_DUMP_INTERLEAVE=1`: dumps the two 0x0D source buffers and the
+  interleaved 0x700 chunk.
+- `SCARS_RSP_TRACE_STORES=1` / `SCARS_RSP_TRACE_VSTORES=1`: scalar/vector
+  store traces after a 0x0D command.
+
+---
+
+## HANDOVER - resume here (session 18 end)
+
+Working: boot, menus, cup, race (WASD steering, C item, E jump), Controller
+Pak, scheduler, HLE audio, and the optional exact-aspMain backend. The missing
+state-handler functions are recompiled (function count 848). Exact audio is
+paced correctly (489 s at 22,050.00 frames/s, 0.46 s of under-run, no drift)
+but is **not content-correct yet**: the exact interleave output is mono and
+~12 dB hot/clipped versus the HLE.
+
+Next: trace the 0x0D INTERLEAVE handler's vector stores (addresses 0x700+),
+compare its output to the two ENVMIXER buffers (0xA00/0xB40), fix the
+interpreter's vector load/store form, then re-run the exact-vs-HLE capture.
+The HLE remains the default/plausible path.
+
+**Do not re-open:** the Controller Pak detection chain (session 7), the
+scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), the
+session-5 HLE tuning as if it were sample-accurate (session 12), the
+generated-aspMain boot shim without the combined boot+main image (session 14),
+or the AI interrupt as a VI event.
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks are
+committed first, then the superproject; measure before fixing. Enabling
+`SCARS_KYUJO_RSP` makes the distribution GPL-3.0.

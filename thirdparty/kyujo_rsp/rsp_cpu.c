@@ -209,6 +209,8 @@ static void cop0_write(int reg, uint32_t v, uint32_t pc, uint32_t word)
 
 static uint32_t ld8(uint32_t a) { return R.dmem[a & 0xFFF]; }
 static void st8(uint32_t a, uint32_t v) { R.dmem[a & 0xFFF] = (uint8_t)v; }
+static int sTraceStores = 0;
+static int sTraceVStores = 0;
 /* SPEED: an access that does not cross the end of DMEM (the address wraps at 4096) is one memory access and a byte swap; the byte-by-byte forms stay for the
  * rare access that wraps, and for hosts that are not little-endian. */
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && (defined(__GNUC__) || defined(__clang__))
@@ -227,6 +229,7 @@ static uint32_t ld32(uint32_t a)
 static void st16(uint32_t a, uint32_t v)
 {
     a &= 0xFFF;
+    if (sTraceStores > 0) { fprintf(stderr, "ST16 %03X = %04X\n", a, v & 0xFFFFu); sTraceStores--; }
     if (a <= 0xFFE) { uint16_t x = __builtin_bswap16((uint16_t)v); memcpy(R.dmem + a, &x, 2); return; }
     R.dmem[a] = (uint8_t)(v >> 8); R.dmem[0] = (uint8_t)v;
 }
@@ -347,6 +350,12 @@ static void vstore(uint32_t word, uint32_t pc)
         break;
     default:
         rsp_unsupported("vector store (SWC2) variant", pc, word);
+    }
+    if (sTraceVStores > 0) {
+        fprintf(stderr, "VST op=%d addr=%03X e=%d vt=%d bytes=", op, addr & 0xFFF, e, vt);
+        for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.vpr[vt][i]);
+        fprintf(stderr, "\n");
+        sTraceVStores--;
     }
 }
 
@@ -1041,16 +1050,56 @@ static unsigned int host_rsp_run_inner(void)
     static int sHooks = -1;
     static int sHookCount[0x1000];
     static int sLastOp = 0;
+    static int sPrevOp = -1;
     if (sHooks < 0) sHooks = getenv("KYUJO_RSP_HOOKS") != NULL;
     for (;;) {
         uint32_t pc = R.pc;
         if (sHooks && pc == 0x108) {
+            /* After the INTERLEAVE command has run, its output lives at the
+             * SETBUFF out offset (0x140 relative to the 0x5C0 work area). Dump
+             * that chunk so the interleaved stereo pairs can be inspected
+             * before the final RDRAM DMA. */
+            if (sPrevOp == 0x0D && getenv("SCARS_RSP_DUMP_INTERLEAVE") != NULL) {
+                static int out_count = 0;
+                if (out_count < 4) {
+                    char name[64];
+                    snprintf(name, sizeof name, "rsp_il_out_%d.bin", out_count);
+                    FILE* f = fopen(name, "wb");
+                    if (f) { fwrite(R.dmem + 0x700, 1, 0x280, f); fclose(f); }
+                    out_count++;
+                }
+            }
             FILE* cf = fopen("rsp_cmds.txt", "a");
             sLastOp = (R.gpr[26] >> 24) & 0xFF;
+            if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_STORES") != NULL) {
+                sTraceStores = 400;
+            }
+            if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_VSTORES") != NULL) {
+                sTraceVStores = 900;
+            }
             if (cf) {
                 fprintf(cf, "%08X %08X -> %04X\n", R.gpr[26], R.gpr[25], R.gpr[2]);
                 fclose(cf);
             }
+            /* Diagnostic: dump the two source buffers of an INTERLEAVE (0x0D)
+             * before the ucode merges them. If they are already identical the
+             * ENVMIXER is collapsing the image, not the interleave. */
+            if (sLastOp == 0x0D && getenv("SCARS_RSP_DUMP_INTERLEAVE") != NULL) {
+                static int dump_count = 0;
+                if (dump_count < 4) {
+                    const uint32_t in_r = (R.gpr[25] >> 16) & 0xFFFFu;
+                    const uint32_t in_l = R.gpr[25] & 0xFFFFu;
+                    char name[64];
+                    snprintf(name, sizeof name, "rsp_il_L_%d.bin", dump_count);
+                    FILE* f = fopen(name, "wb");
+                    if (f) { fwrite(R.dmem + ((0x5C0u + in_l) & 0xFFF), 1, 0x400, f); fclose(f); }
+                    snprintf(name, sizeof name, "rsp_il_R_%d.bin", dump_count);
+                    f = fopen(name, "wb");
+                    if (f) { fwrite(R.dmem + ((0x5C0u + in_r) & 0xFFF), 1, 0x400, f); fclose(f); }
+                    dump_count++;
+                }
+            }
+            sPrevOp = sLastOp;
         }
         if (sHooks && (pc == 0x080 || pc == 0x0E4 || pc == 0x328 || pc == 0x3A8 || pc == 0xBB8 ||
                        pc == 0xEA4 || (pc == 0x118 && sLastOp == 3)) &&
