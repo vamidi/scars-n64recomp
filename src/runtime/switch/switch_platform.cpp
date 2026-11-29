@@ -1,6 +1,7 @@
 // Nintendo Switch platform glue: applet sizing, VI dimensions and the fixed
 // sdmc profile. Nothing here touches the renderer.
 #include "switch_platform.h"
+#include "../scars_log.h"
 
 extern "C" {
 #include <switch.h>
@@ -88,6 +89,36 @@ int width() {
 
 int height() {
     return g_height.load(std::memory_order_relaxed);
+}
+
+void log_memory() {
+    u64 total = 0;
+    u64 used = 0;
+    u64 heap_addr = 0;
+    u64 heap_size = 0;
+    u64 aslr_addr = 0;
+    u64 aslr_size = 0;
+    svcGetSystemInfo(&total, SystemInfoType_TotalPhysicalMemorySize, 0, 0);
+    svcGetSystemInfo(&used, SystemInfoType_UsedPhysicalMemorySize, 0, 0);
+    svcGetInfo(&heap_addr, InfoType_HeapRegionAddress, 0, 0);
+    svcGetInfo(&heap_size, InfoType_HeapRegionSize, 0, 0);
+    svcGetInfo(&aslr_addr, InfoType_AslrRegionAddress, 0, 0);
+    svcGetInfo(&aslr_size, InfoType_AslrRegionSize, 0, 0);
+    std::fprintf(stderr,
+                 "[switch] memory: total=%llu MiB used=%llu MiB heap=0x%llX+%llu MiB "
+                 "aslr=0x%llX+%llu MiB applet=%d\n",
+                 (unsigned long long)(total / (1024ULL * 1024ULL)),
+                 (unsigned long long)(used / (1024ULL * 1024ULL)),
+                 (unsigned long long)heap_addr, (unsigned long long)(heap_size / (1024ULL * 1024ULL)),
+                 (unsigned long long)aslr_addr, (unsigned long long)(aslr_size / (1024ULL * 1024ULL)),
+                 static_cast<int>(appletGetAppletType()));
+    scars::logf("switch memory: total=%llu MiB used=%llu MiB heap=0x%llX+%llu MiB "
+                "aslr=0x%llX+%llu MiB applet=%d",
+                (unsigned long long)(total / (1024ULL * 1024ULL)),
+                (unsigned long long)(used / (1024ULL * 1024ULL)),
+                (unsigned long long)heap_addr, (unsigned long long)(heap_size / (1024ULL * 1024ULL)),
+                (unsigned long long)aslr_addr, (unsigned long long)(aslr_size / (1024ULL * 1024ULL)),
+                static_cast<int>(appletGetAppletType()));
 }
 
 } // namespace scars::switch_platform

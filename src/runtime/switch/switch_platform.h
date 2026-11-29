@@ -23,4 +23,9 @@ void apply_mode();
 int width();
 int height();
 
+// Logs the applet memory layout (heap/ASLR region, total/used, applet type)
+// once at startup so a launch that cannot provide the 800 MiB window is
+// diagnosable from scars-log.txt.
+void log_memory();
+
 } // namespace scars::switch_platform

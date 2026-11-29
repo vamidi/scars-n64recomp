@@ -26,14 +26,95 @@
 
 #include <switch/kernel/random.h>
 #include <switch/kernel/svc.h>
+#include <switch/kernel/virtmem.h>
 #include <switch/result.h>
 
 #include "sys/mman.h"
 
 #define SCARS_SWITCH_PAGE_SIZE 4096U
 
+// RDRAM/heap window backed at the start of the 800 MiB span. The guest only
+// uses the first 8 MiB; librecomp's heap starts at 16 MiB and needs a few
+// pages, so 32 MiB is plenty (recomp::mem_size is 32 MiB on Switch).
+#define SCARS_SWITCH_RDRAM_BYTES (32U * 1024U * 1024U)
+// Inline MMIO windows the guest reads directly:
+//   0xA4500004 -> offset 0x24500000 (AI_LEN), inside 0x24000000..0x25000000
+//   0xB0000000 -> offset 0x30000000 (KSEG1 cart alias, up to 8 MiB ROM)
+#define SCARS_SWITCH_MMIO_OFFSET 0x24000000U
+#define SCARS_SWITCH_MMIO_BYTES (16U * 1024U * 1024U)
+#define SCARS_SWITCH_CART_OFFSET 0x30000000U
+#define SCARS_SWITCH_CART_BYTES (8U * 1024U * 1024U)
+
+static VirtmemReservation* g_large_reservation = NULL;
+static uint8_t* g_large_base = NULL;
+
 static size_t page_rounded(size_t length) {
     return (length + SCARS_SWITCH_PAGE_SIZE - 1U) & ~(size_t)(SCARS_SWITCH_PAGE_SIZE - 1U);
+}
+
+static void switch_mmap_log(const char* fmt, ...) {
+    FILE* log = fopen("sdmc:/switch/scars/mmap.log", "a");
+    if (log == NULL) {
+        return;
+    }
+    va_list args;
+    va_start(args, fmt);
+    vfprintf(log, fmt, args);
+    va_end(args);
+    fclose(log);
+}
+
+static bool map_backed_region(uint8_t* base, size_t offset, size_t size) {
+    void* source = aligned_alloc(SCARS_SWITCH_PAGE_SIZE, size);
+    if (source == NULL) {
+        switch_mmap_log("map region 0x%zX+0x%zX FAILED (alloc, errno=%d)\n",
+                        offset, size, errno);
+        return false;
+    }
+    memset(source, 0, size);
+    Result rc = svcMapMemory(base + offset, source, size);
+    if (R_FAILED(rc)) {
+        free(source);
+        switch_mmap_log("map region 0x%zX+0x%zX FAILED (svcMapMemory 0x%X)\n",
+                        offset, size, (unsigned)rc);
+        return false;
+    }
+    switch_mmap_log("map region 0x%zX+0x%zX ok at %p\n",
+                    offset, size, (void*)(base + offset));
+    return true;
+}
+
+// Reserves the full guest address span without committing it, then maps only
+// the pages the guest actually reaches. Horizon commits memory eagerly; a flat
+// 800 MiB allocation does not fit the applet pool.
+static void* sparse_large_mmap(size_t length) {
+    const size_t total = page_rounded(length);
+    virtmemLock();
+    // svcMapMemory destinations must live in the stack region (that is where
+    // libnx mirrors thread stacks too); the ASLR region is rejected with
+    // KernelError_InvalidMemoryRange.
+    uint8_t* base = (uint8_t*)virtmemFindStack(total, 0);
+    VirtmemReservation* reservation = NULL;
+    if (base != NULL) {
+        reservation = virtmemAddReservation(base, total);
+    }
+    virtmemUnlock();
+
+    if (base == NULL || reservation == NULL) {
+        switch_mmap_log("reserve 0x%zX bytes FAILED (base=%p)\n", total, (void*)base);
+        return MAP_FAILED;
+    }
+    switch_mmap_log("reserved 0x%zX bytes at %p\n", total, (void*)base);
+
+    if (!map_backed_region(base, 0, SCARS_SWITCH_RDRAM_BYTES) ||
+        !map_backed_region(base, SCARS_SWITCH_MMIO_OFFSET, SCARS_SWITCH_MMIO_BYTES) ||
+        !map_backed_region(base, SCARS_SWITCH_CART_OFFSET, SCARS_SWITCH_CART_BYTES)) {
+        return MAP_FAILED;
+    }
+
+    g_large_reservation = reservation;
+    g_large_base = base;
+    return base;
 }
 
 void* mmap(void* address, size_t length, int protection, int flags, int fd, off_t offset) {
@@ -49,22 +130,36 @@ void* mmap(void* address, size_t length, int protection, int flags, int fd, off_
         errno = EINVAL;
         return MAP_FAILED;
     }
+#if defined(__SWITCH__)
+    // Large anonymous mappings (the guest address span) are sparse: reserve the
+    // range and back only the pages the game reaches.
+    if (length >= (64u << 20)) {
+        return sparse_large_mmap(length);
+    }
+#endif
     void* memory = aligned_alloc(SCARS_SWITCH_PAGE_SIZE, page_rounded(length));
     if (memory == NULL) {
         errno = ENOMEM;
         return MAP_FAILED;
     }
-    // Horizon (and Eden) hand out zero-filled pages. The RDRAM reservation is
-    // hundreds of MiB; memsetting it costs a page fault per 4 KiB under the
-    // emulator for no benefit.
-    if (length <= (64u << 20)) {
-        memset(memory, 0, page_rounded(length));
-    }
+    memset(memory, 0, page_rounded(length));
     return memory;
 }
 
 int munmap(void* address, size_t length) {
     (void)length;
+    if (address != NULL && address == (void*)g_large_base) {
+        // The sparse span was reserved through virtmem; drop the reservation.
+        // The individual regions stay mapped for the process lifetime.
+        if (g_large_reservation != NULL) {
+            virtmemLock();
+            virtmemRemoveReservation(g_large_reservation);
+            virtmemUnlock();
+        }
+        g_large_reservation = NULL;
+        g_large_base = NULL;
+        return 0;
+    }
     free(address);
     return 0;
 }

@@ -148,6 +148,9 @@ int main(int argc, char** argv) {
     // Mirror the log next to the exe so a run that fails before it can be read
     // (double-clicked, console closes on exit) still leaves evidence.
     scars::log_open_file((exe_dir / "scars-log.txt").string().c_str());
+#ifdef __SWITCH__
+    scars::switch_platform::log_memory();
+#endif
     // Generated and runtime code prints progress with printf; keep it unbuffered
     // so a fault does not swallow the last lines.
     std::setvbuf(stdout, nullptr, _IONBF, 0);

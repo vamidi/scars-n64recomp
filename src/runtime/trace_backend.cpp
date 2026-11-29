@@ -501,10 +501,10 @@ void on_vi() {
             fb_avg = count != 0 ? static_cast<uint32_t>(sum / count) : 0;
         }
 
-        logf("status: vis=%llu gfx=%llu rsp=%llu audio=%llu ai_len=%u ai_done=%llu fb_avg=%u vi_origin=0x%08X vi_width=0x%X "
+        logf("status: vis=%llu gfx=%llu rsp=%llu audio=%llu ai_len=%u ai_done=%llu dev_frames=%zu fb_avg=%u vi_origin=0x%08X vi_width=0x%X "
              "vi_status=0x%08X",
              index, gfx_tasks.load(), rsp_tasks.load(), audio_buffers.load(), guest_hw_audio_remaining(),
-             guest_hw_ai_completions(), fb_avg, vi->VI_ORIGIN_REG, vi->VI_WIDTH_REG, vi->VI_STATUS_REG);
+             guest_hw_ai_completions(), audio_out_frames_remaining(), fb_avg, vi->VI_ORIGIN_REG, vi->VI_WIDTH_REG, vi->VI_STATUS_REG);
         dump_queues();
     }
 }
