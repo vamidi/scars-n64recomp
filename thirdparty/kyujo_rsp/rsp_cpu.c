@@ -207,10 +207,18 @@ static void cop0_write(int reg, uint32_t v, uint32_t pc, uint32_t word)
 
 /* ---- scalar memory access (12-bit addresses, wrapping, any alignment) ----------------------------------------------------------- */
 
-static uint32_t ld8(uint32_t a) { return R.dmem[a & 0xFFF]; }
-static void st8(uint32_t a, uint32_t v) { R.dmem[a & 0xFFF] = (uint8_t)v; }
 static int sTraceStores = 0;
 static int sTraceVStores = 0;
+static int sTraceWrites = 0;
+
+static uint32_t ld8(uint32_t a) { return R.dmem[a & 0xFFF]; }
+static void st8(uint32_t a, uint32_t v) {
+    if (sTraceWrites > 0 && (a & 0xFFF) >= 0x700) {
+        fprintf(stderr, "WR %03X=%02X\n", a & 0xFFF, v & 0xFF);
+        sTraceWrites--;
+    }
+    R.dmem[a & 0xFFF] = (uint8_t)v;
+}
 /* SPEED: an access that does not cross the end of DMEM (the address wraps at 4096) is one memory access and a byte swap; the byte-by-byte forms stay for the
  * rare access that wraps, and for hosts that are not little-endian. */
 #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__ && (defined(__GNUC__) || defined(__clang__))
@@ -1076,6 +1084,12 @@ static unsigned int host_rsp_run_inner(void)
             }
             if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_VSTORES") != NULL) {
                 sTraceVStores = 900;
+            }
+            if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_WRITES") != NULL) {
+                sTraceWrites = 4000;
+            }
+            if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_CODE") != NULL) {
+                sTraceLeft = 400;
             }
             if (cf) {
                 fprintf(cf, "%08X %08X -> %04X\n", R.gpr[26], R.gpr[25], R.gpr[2]);
