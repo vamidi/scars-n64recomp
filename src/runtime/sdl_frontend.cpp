@@ -225,6 +225,16 @@ bool sdl_input_poll(int controller, uint16_t* buttons, float* x, float* y) {
         if (auto_start_at >= 0 && elapsed >= auto_start_at && elapsed < auto_start_at + 200) {
             *buttons |= kStart;
         }
+        // Test hook: SCARS_AUTO_START_EVERY=<ms> pulses Start repeatedly, for
+        // runs that must get past a title screen whose input window is not
+        // known in advance.
+        static const long long auto_start_every = [] {
+            const char* value = std::getenv("SCARS_AUTO_START_EVERY");
+            return value != nullptr ? std::atoll(value) : -1;
+        }();
+        if (auto_start_every > 0 && (elapsed % auto_start_every) < 200) {
+            *buttons |= kStart;
+        }
     }
 
     if (controller != 0) {

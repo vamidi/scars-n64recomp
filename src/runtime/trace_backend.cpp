@@ -228,9 +228,15 @@ void audio_queue_samples(int16_t* samples, size_t sample_count) {
             }
         }
     }
-    guest_hw_audio_queued(static_cast<uint32_t>(sample_count * sizeof(int16_t)));
-    capture_audio(samples, sample_count);
-    audio_out_queue(samples, sample_count);
+    // Queue first: guest_hw_audio_queued() advances the AI model and asks the
+    // device how much is still queued. If it ran first, the new buffer's own
+    // bytes were counted as already played, which could complete a buffer at the
+    // instant it was submitted.
+    const size_t queued_frames = audio_out_queue(samples, sample_count);
+    if (queued_frames > 0) {
+        capture_audio(samples, sample_count);
+        guest_hw_audio_queued(static_cast<uint32_t>(queued_frames * 2 * sizeof(int16_t)));
+    }
     const unsigned long long index = audio_buffers.fetch_add(1) + 1;
     audio_bytes.fetch_add(sample_count * sizeof(int16_t));
 

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <deque>
+#include <mutex>
 #include <thread>
 
 namespace scars {
@@ -22,8 +23,10 @@ constexpr uint32_t kAiStatusDmaBusy = 0x40000000u;  // bit 30: a buffer is playi
 constexpr uint32_t kAiStatusFifoFull = 0x80000000u; // bit 31: two buffers held
 // The real AI interrupt is serviced while the tail of the buffer still plays;
 // firing exactly at the end makes the game submit into an empty host queue and
-// the device under-runs. 8 ms covers the guest's audio-task processing.
-constexpr uint32_t kCompletionLeadMs = 8;
+// the device under-runs. 16 ms covers the guest's audio-task chain (wake-up,
+// RSP task, buffer submission) with margin, and stays well under the game's
+// ~40 ms AI buffer.
+constexpr uint32_t kCompletionLeadMs = 16;
 
 using clock = std::chrono::steady_clock;
 
@@ -41,6 +44,11 @@ struct State {
 };
 
 State state;
+
+// The AI model is read by the AI thread (tick), the VI thread (diagnostics and
+// a backup tick), and the RSP task thread (a buffer is submitted). Without this
+// lock a submission can interleave with a completion check and miscount.
+std::mutex g_state_lock;
 
 size_t rdram_offset(int32_t guest_address) {
     return static_cast<size_t>(static_cast<uint64_t>(static_cast<int64_t>(guest_address)) - 0xFFFFFFFF80000000ull);
@@ -65,7 +73,15 @@ uint32_t played_bytes() {
 
 unsigned long long ai_completions = 0;
 
-void publish() {
+uint32_t audio_remaining_locked() {
+    if (state.buffer_ends.empty()) {
+        return 0;
+    }
+    const uint32_t played = played_bytes();
+    return state.buffer_ends.front() > played ? state.buffer_ends.front() - played : 0;
+}
+
+void publish_locked() {
     uint32_t played = played_bytes();
     const uint32_t lead = state.sample_rate * 4u * kCompletionLeadMs / 1000u;
     // Fire the completion before the buffer ends. The game only submits its next
@@ -105,12 +121,13 @@ void publish() {
 } // namespace
 
 void guest_hw_attach(uint8_t* rdram) {
+    std::lock_guard lock{g_state_lock};
     // Keep any sample rate the runtime already configured during preinit.
     state.rdram = rdram;
     state.buffer_ends.clear();
     state.queued_total = 0;
     state.playing = false;
-    publish();
+    publish_locked();
     logf("guest AI registers initialised (rate %u Hz)", state.sample_rate);
 }
 
@@ -118,11 +135,13 @@ void guest_hw_set_audio_rate(uint32_t hz) {
     if (hz == 0) {
         return;
     }
+    std::lock_guard lock{g_state_lock};
     state.sample_rate = hz;
     logf("guest AI sample rate = %u Hz", hz);
 }
 
 void guest_hw_audio_queued(uint32_t bytes) {
+    std::lock_guard lock{g_state_lock};
     if (state.rdram == nullptr || bytes == 0) {
         return;
     }
@@ -136,13 +155,13 @@ void guest_hw_audio_queued(uint32_t bytes) {
         static int n = 0;
         if (n++ < 60) {
             scars::logf("AI queue #%d: +%u bytes, buffers in flight=%zu, remaining=%u, rate=%u",
-                        n, bytes, state.buffer_ends.size(), guest_hw_audio_remaining(), state.sample_rate);
+                        n, bytes, state.buffer_ends.size(), audio_remaining_locked(), state.sample_rate);
         }
     }
     state.queued_total += bytes;
     state.buffer_ends.push_back(state.queued_total);
     state.playing = true;
-    publish();
+    publish_locked();
 }
 
 uint8_t* guest_hw_rdram() {
@@ -154,15 +173,13 @@ unsigned long long guest_hw_ai_completions() {
 }
 
 uint32_t guest_hw_audio_rate() {
+    std::lock_guard lock{g_state_lock};
     return state.sample_rate;
 }
 
 uint32_t guest_hw_audio_remaining() {
-    if (state.buffer_ends.empty()) {
-        return 0;
-    }
-    const uint32_t played = played_bytes();
-    return state.buffer_ends.front() > played ? state.buffer_ends.front() - played : 0;
+    std::lock_guard lock{g_state_lock};
+    return audio_remaining_locked();
 }
 
 // Diagnostic: the SI register block is plain memory in our mapping. If the game
@@ -205,13 +222,14 @@ static void force_pak_flag() {
 }
 
 void guest_hw_tick() {
+    std::lock_guard lock{g_state_lock};
     if (state.rdram == nullptr) {
         return;
     }
     state.ticks++;
     si_watch();
     force_pak_flag();
-    publish();
+    publish_locked();
 }
 
 } // namespace scars

@@ -20,10 +20,14 @@ namespace scars {
 void audio_out_set_rate(uint32_t hz);
 
 // Interleaved stereo S16, `sample_count` individual samples (frames * 2).
-void audio_out_queue(const int16_t* samples, size_t sample_count);
+// Returns the number of stereo frames actually queued on the device (0 when the
+// buffer was rejected by the queue cap or the device is closed). The guest AI
+// model must only account for frames that really reached the host queue.
+size_t audio_out_queue(const int16_t* samples, size_t sample_count);
 
-// Frames still queued on the device, expressed at the game's rate. The runtime
-// converts this to bytes to pace the AI.
+// Frames still queued for the host device, expressed at the game's rate. The
+// runtime converts this to bytes to pace the AI. This is the callback ring only:
+// the device/OS holds a further chunk that the callback has already consumed.
 size_t audio_out_frames_remaining();
 
 } // namespace scars

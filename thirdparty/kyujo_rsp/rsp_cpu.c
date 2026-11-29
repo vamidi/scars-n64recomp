@@ -77,6 +77,24 @@ static Rsp R;
 /* DPC_CLOCK (COP0 register 12): RSP instructions executed by all tasks before the current one. See cop0_read. */
 static unsigned long long sClockBase;
 static int sTraceLeft;           /* instructions still to print (KYUJO_RSP_TRACE) */
+/* Development coverage (SCARS_RSP_PROFILE): which primary opcodes, COP2 vector
+ * ops and LWC2/SWC2 variants the microcode actually executed. */
+static unsigned long long sPrimary[64];
+static unsigned long long sCop2[64];
+static unsigned long long sLs[32];
+static int sCoverage;
+
+void host_rsp_dump_coverage(void)
+{
+    int i, first;
+    fprintf(stderr, "[rsp] coverage primary:");
+    for (i = 0, first = 1; i < 64; i++) if (sPrimary[i]) { fprintf(stderr, "%s%d=%llu", first ? " " : ",", i, sPrimary[i]); first = 0; }
+    fprintf(stderr, "\n[rsp] coverage cop2:");
+    for (i = 0, first = 1; i < 64; i++) if (sCop2[i]) { fprintf(stderr, "%s%d=%llu", first ? " " : ",", i, sCop2[i]); first = 0; }
+    fprintf(stderr, "\n[rsp] coverage lwc2/swc2:");
+    for (i = 0, first = 1; i < 32; i++) if (sLs[i]) { fprintf(stderr, "%s%d=%llu", first ? " " : ",", i, sLs[i]); first = 0; }
+    fprintf(stderr, "\n");
+}
 
 /* ---- helpers ---------------------------------------------------------------------------------------------------------------------- */
 
@@ -907,6 +925,7 @@ void host_rsp_start(unsigned char *dmem, unsigned char *imem, unsigned int pc, u
     if (!env_read) {
         const char *e = getenv("KYUJO_RSP_TRACE");
         env_read = 1;
+        sCoverage = getenv("SCARS_RSP_PROFILE") != NULL;
         if (e && atoi(e) > 0) { trace_n = atoi(e); sTraceLeft = trace_n; }
         /* KYUJO_RSP_TRACE_MATCH=<hex>: instead of tracing the first <n> instructions of the whole run, trace the first <n> of EVERY task
          * whose word at IMEM offset 8 equals <hex> (to pick one microcode out of the audio and game ones). */
@@ -1055,6 +1074,11 @@ static unsigned int host_rsp_run_inner(void)
         }
         uint32_t w = rsp_fetch(pc);
         uint32_t op = w >> 26, rs = (w >> 21) & 31, rt = (w >> 16) & 31, rd = (w >> 11) & 31, sh = (w >> 6) & 31;
+        if (sCoverage) {
+            sPrimary[op]++;
+            if (op == 18) sCop2[w & 63]++;
+            else if (op == 50 || op == 58) sLs[(w >> 11) & 31]++;
+        }
         int32_t simm = (int16_t)w;
         uint32_t uimm = w & 0xFFFF;
         uint32_t next = (pc + 4) & 0xFFF;

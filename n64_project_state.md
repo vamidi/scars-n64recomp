@@ -2764,3 +2764,119 @@ without the combined boot+main image (session 14).
 
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks may be
 edited (commit there first, then the superproject); measure before fixing.
+
+---
+
+## Session 16 - 2026-11-29 - exact audio paced by a real playback clock
+
+### Root causes (measured, not guessed)
+
+1. **AI completions were delivered on the VI cadence.** `send_pending_ai_completions()`
+   ran only from the 60 Hz retrace thread, so a completion whose threshold fell
+   just after a retrace waited up to 16.7 ms. With a 45 ms AI buffer and an 8 ms
+   completion lead, about half the submissions saw an empty host queue:
+   21,824 frames/s submitted, 109 under-runs in 10 s. Raising the lead to 24 ms
+   removed the under-runs but grew the queue to 219 ms, confirming the
+   delivery latency (not the sample rate) was the defect.
+2. **`SDL_GetQueuedAudioSize()` is not the playback position.** SDL removes a
+   chunk from the app queue when it hands it to WASAPI; those frames are still
+   going to be played. The AI model over-estimated `played` by that hidden
+   buffer, fired completions early, and the game answered by parking a
+   150-220 ms cushion. Queued audio could not be paced correctly from that
+   counter.
+3. **SDL drains queued audio in `want.samples` chunks.** At 512 frames (23 ms)
+   the callback could pull the whole app queue dry at the 8 ms completion point
+   and pad the rest of the chunk with silence.
+
+The device was **not** the problem. `SCARS_AUDIO_RATE_TEST=1` drained 5 s of
+silence at 22050 Hz in 4.997 s: **22,062 Hz effective vs 22,050 requested
+(0.05%)**. No resampling or device-rate change was needed.
+
+### Implemented
+
+- `audio_out.cpp`: callback device with an 8192-frame SPSC ring and an explicit
+  `frames_written - frames_consumed` clock. The callback takes 128-frame chunks
+  (5.8 ms at 22050); under-run frames are counted, not inferred. A 250 ms cap
+  rejects a buffer instead of overwriting unread audio. `audio_out_queue()`
+  returns the frames actually accepted.
+- Runtime fork (`N64ModernRuntime`): a 1 ms AI-completion thread (VI pump kept
+  as a backup), with `timeBeginPeriod(1)` so the sleep does not round to
+  Windows' ~15.6 ms.
+- `guest_hw.cpp`: queue the buffer **before** advancing the AI model, account
+  only for accepted frames, protect the model with a mutex (AI thread, VI
+  thread, RSP task thread), and use a 16 ms completion lead. The stale
+  "buffers in flight / remaining" pacing log no longer re-locks the model.
+- `rsp_interp.cpp`: per-task start/completion logs and a yield-loop watchdog
+  (`SCARS_RSP_PROFILE`), so a task that never reaches BREAK is visible.
+
+### Measured (exact backend, SCARS_RSP_INTERPRETER=1 SCARS_AUDIO_HLE=0)
+
+68 s menu/music run, 1720 tasks, `SCARS_AUDIO_CAPTURE=1`:
+
+| metric | value |
+|---|---|
+| captured audio | 1,498,208 frames / 67.95 s |
+| supply | **22,048.5 frames/s** (22,050 = -0.007%) |
+| task time (coverage on) | 0.39-2.88 ms, avg 1.28 ms |
+| task time (shipping) | 0.4-1.1 ms |
+| under-runs | 241 events, **all** in the 1.33 s Controller Pak load; none for the last 50 s |
+| queue | 55-70 ms, 150-180 ms after the pak load |
+| fatal / unsupported | none |
+
+A second clean run reached VI 4080 (68 s), 1720/1720 tasks completed, no stall.
+The supply over the active period matches the device; there is no pitch or
+tempo drift, and no sample-rate conversion was added.
+
+### Vector-op coverage
+
+Runtime histogram from the 68 s run (COP2 low 6 bits): `VMULF, VMUDL, VMUDM,
+VMUDN, VMUDH, VMACF, VMADL, VMADM, VMADN, VMADH, VADD, VSUBC, VSAR, VGE, VCL,
+VAND, VXOR`; loads/stores `LSV, LLV, LDV, LQV, LRV` (and their store forms).
+**VCL** was executed 448k times and **VCH** 807k times. **VCR** is implemented
+(ported from cxd4) but the audio ucode did not reach it in this music. No
+unsupported instruction, no crosscheck failure.
+
+### Default decision
+
+`SCARS_KYUJO_RSP` stays **OFF** by default. The exact backend is now real-time
+stable in menu/long runs, but (a) enabling/distributing Kyujo makes the binary
+GPL-3.0, and (b) a full race/cup play-through has not been driven end to end
+(the menu input path is timing-sensitive). The default build remains the HLE
+fallback, which also runs on the new callback clock. Run the exact path with
+`-DSCARS_KYUJO_RSP=ON` + `SCARS_RSP_INTERPRETER=1 SCARS_AUDIO_HLE=0`.
+
+### Still open (not introduced by this session)
+
+- The game performs a synchronous Controller Pak load at ~10 s; the guest stops
+  producing audio for ~1.33 s. The host ring is empty for that time. This is the
+  guest's own stall, not an interpreter or pacing failure. Do not re-open the
+  Pak chain (session 7/10).
+- An intermittent guest stall still appears in some runs: VI origin static for
+  >120 retraces, `T3` runnable in the running queue, `T4` waiting on the empty SP
+  queue. Clean 66-68 s runs and early stalls (2-58 s) were both observed with
+  and without the exact backend; it is the session-8 family, not an audio
+  regression. Do not re-open it as part of audio work.
+
+---
+
+## HANDOVER - resume here (session 16 end)
+
+Working: boot, menus, cup select, race, Controller Pak saving, scheduler, the
+HLE fallback (default), and the optional exact-aspMain IMEM backend. The exact
+backend now runs at the device rate with a true host playback clock: 68 s runs
+show 22,048.5 frames/s supply and no steady-state under-runs or drift.
+
+Open: driving a deterministic full race/cup with the exact backend (input
+automation is timing-sensitive); the ~1.33 s Controller Pak load silence; the
+intermittent session-8 guest stall; the HLE's remaining 0.2 mix correlation
+(level matched); car-select tire offset (session 9); rare PI-DMA crash.
+
+**Do not re-open:** the Controller Pak detection chain (session 7), the
+scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), the
+session-5 HLE tuning as if it were sample-accurate (session 12), or the
+generated-aspMain boot shim without the combined boot+main image (session 14).
+The AI interrupt is not a VI event: keep it off the retrace cadence.
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks are
+committed first, then the superproject; measure before fixing. Enabling
+`SCARS_KYUJO_RSP` makes the distribution GPL-3.0.

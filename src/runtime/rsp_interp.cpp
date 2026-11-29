@@ -19,6 +19,7 @@ void host_rsp_start(unsigned char* dmem, unsigned char* imem, unsigned int pc, u
 unsigned int host_rsp_run(void);
 void host_rsp_resume(unsigned int status, unsigned int semaphore, unsigned int dpc_status);
 unsigned int host_rsp_get(unsigned int which);
+void host_rsp_dump_coverage(void);
 }
 
 extern "C" unsigned char* g_dram = nullptr;
@@ -76,11 +77,30 @@ RspExitReason rsp_interp_run(uint8_t* rdram, uint32_t ucode_addr) {
     g_dram = rdram;
     // The boot ucode is at IMEM 0; it DMAs the main aspMain to IMEM 0x80 and
     // ucode_data to DMEM 0, then jumps to the main entry.
+    static const bool profile = [] {
+        const char* value = std::getenv("SCARS_RSP_PROFILE");
+        return value != nullptr && std::strcmp(value, "0") != 0;
+    }();
+    if (profile) {
+        std::fprintf(stderr, "[rsp] task %llu start\n", number);
+    }
     host_rsp_start(dmem_local, imem, 0x04001000, 0, 0, 0, 0, 0);
     unsigned long long steps = 0;
+    int yields = 0;
     for (int i = 0; i < 1000000; ++i) {
         steps += host_rsp_run();
         if (host_rsp_get(6) != 0) {
+            yields++;
+            if (profile && (yields & 255) == 0) {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    std::chrono::steady_clock::now() - start)
+                                    .count();
+                if (ms > 100) {
+                    std::fprintf(stderr, "[rsp] task %llu stalled: %lld ms, %llu steps, pc 0x%03X, %d yields\n",
+                                 number, (long long) ms, steps, host_rsp_get(4) & 0xFFF, yields);
+                    break;
+                }
+            }
             host_rsp_resume(0, 0, 0);
             continue;
         }
@@ -90,15 +110,14 @@ RspExitReason rsp_interp_run(uint8_t* rdram, uint32_t ucode_addr) {
 
     copy_swapped(dmem_local, ::dmem, sizeof(dmem_local));
 
-    static const bool profile = [] {
-        const char* value = std::getenv("SCARS_RSP_PROFILE");
-        return value != nullptr && std::strcmp(value, "0") != 0;
-    }();
     if (profile) {
         const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                                  std::chrono::steady_clock::now() - start)
                                  .count();
         std::fprintf(stderr, "[rsp] task %llu: %.2f ms, %llu steps\n", number, elapsed / 1000.0, steps);
+        if (number == 1 || (number % 500) == 0) {
+            host_rsp_dump_coverage();
+        }
     }
     return RspExitReason::Broke;
 }
