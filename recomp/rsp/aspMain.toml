@@ -1,36 +1,36 @@
 # S.C.A.R.S audio microcode (libultra aspMain family).
 #
-# Identified from the runtime task: type=M_AUDTASK, ucode=0x80271BB0
-# (size 0x1000), ucode_data=0x802ADA28 (size 0x2C0). The boot image maps ROM
-# 0x1000 to VRAM 0x80200400, so the blob offsets are
-#   0x1000 + (0x80271BB0 - 0x80200400) = 0x727B0   (main text)
-#   0x1000 + (0x802ADA28 - 0x80200400) = 0xAE628   (data)
-# The main text starts with `addi $24, $zero, 0x360` / `addi $23, $zero, 0xF90`,
-# aspMain's prologue, and the data carries the 16-entry ABI command table.
+# The audio task uses a boot ucode (RDRAM 0x00271AE0, 0xD0 bytes) and the main
+# aspMain (RDRAM 0x00271BB0, 0xF80 bytes). The main is loaded at IMEM 0x80 and
+# overwrites the boot from 0x80 up, but the boot's low 0x80 bytes survive and
+# are the DMA-wait/refill/halt targets of the main's handlers (hardware 0x028,
+# 0x02C, 0x03C, 0x058, 0x064, 0x07C). Recompiling the main alone leaves those
+# targets undefined. tools/build_rsp_image.py builds the post-boot image:
 #
-# Entry base: libultra's boot DMAs this text to IMEM 0x80 and jumps to hardware
-# PC 0x080, i.e. file offset 0 maps to link 0x1080 (link = 0x1000 + hardware
-# PC). The old value 0x1000 put every label 0x80 below the jump target and sent
-# the dispatcher/DMA helper to the wrong code. DKR's aspMain config uses the
-# same 0x1080 base and runs its main directly (the runtime has already copied
-# the OSTask and ucode_data).
-text_offset = 0x000727B0
+#   file 0x000..0x07F = boot low page (branch targets)
+#   file 0x080..0xFFF = main aspMain
+#
+# and patches file 0x00 from the boot's cold entry to `j 0x080`, so the
+# recompiled function enters at the main (link 0x1080) while every boot-page
+# branch resolves to real code.
+text_offset = 0
 text_size = 0x00001000
-text_address = 0x1080
-rom_file_path = "../../data/scars.z64"
+text_address = 0x1000
+rom_file_path = "../../build/rsp_combined.bin"
 output_file_path = "../../build/generated_rsp/aspMain.cpp"
 output_function_name = "scarsAspMain"
 
 # The ABI dispatcher reads its handlers from aspMainData's 16-entry command
 # table, so they are not discoverable from static branch analysis. Values are
-# the u16 entries at ucode_data offset 0x10 (main hardware PC + 0x1000).
+# the u16 entries at ucode_data offset 0x10 (main hardware PC + 0x1000). The
+# boot low-page and DMA-return targets are static branches in the combined
+# image, so they become labels on their own.
 extra_indirect_branch_targets = [
     # ACMD handlers from the command table in aspMainData.
     0x1118, 0x1470, 0x11DC, 0x1B38,
     0x1214, 0x187C, 0x1254, 0x12D0,
     0x12EC, 0x1328, 0x140C, 0x1294,
     0x1E24, 0x138C, 0x170C, 0x144C,
-    # Main DMA-helper returns (`jr ra` / `jr a1`). These are the reachable
-    # return addresses inside the main body.
-    0x1098, 0x10C0,
+    # The patched entry jump lands on the main.
+    0x1080,
 ]
