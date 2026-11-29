@@ -163,34 +163,9 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
     }
 #endif
 
-    // Recompiled real aspMain (default). The combined boot+main image and the
-    // 0x1080 entry base make the generated ucode run the hardware dispatcher,
-    // handlers and DMA helpers. Set SCARS_RECOMP_AUDIO=0 (or SCARS_AUDIO_HLE=1)
-    // to fall back to the HLE engine.
-#ifdef SCARS_HAVE_RECOMP_ASPMAIN
-    static const bool use_recompiled_audio = [] {
-        const char* recomp = std::getenv("SCARS_RECOMP_AUDIO");
-        if (recomp != nullptr) {
-            return std::strcmp(recomp, "0") != 0;
-        }
-        const char* hle = std::getenv("SCARS_AUDIO_HLE");
-        if (hle != nullptr && std::strcmp(hle, "1") == 0) {
-            return false;
-        }
-        return true;
-    }();
-    if (use_recompiled_audio && task->t.type == M_AUDTASK) {
-        // DKR's runtime does the same: a zero-command frame is already complete
-        // and must not enter the ABI dispatcher with a zero-byte list.
-        if (task->t.data_size == 0) {
-            return &empty_audio_task;
-        }
-        return &scarsAspMain;
-    }
-#endif
-
-    // Native audio engine (fallback): a drop-in RspUcodeFunc that decodes the
-    // ACMD list instead of executing microcode.
+    // Native audio engine (default): a drop-in RspUcodeFunc that decodes the
+    // ACMD list instead of executing microcode. This is the stable path; the
+    // recompiled ucode is opt-in until its ABI returns are complete.
     static const bool use_audio_hle = [] {
         const char* value = std::getenv("SCARS_AUDIO_HLE");
         return value == nullptr || std::strcmp(value, "0") != 0;
@@ -198,6 +173,22 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
     if (use_audio_hle && task->t.type == M_AUDTASK && audio_hle_ready()) {
         return &audio_hle_run;
     }
+
+    // Recompiled real aspMain (opt-in): SCARS_AUDIO_HLE=0 SCARS_RECOMP_AUDIO=1.
+    // It reaches BREAK and produces audio, but its boot-page DMA-return ABI is
+    // not complete yet, so it is not the default.
+#ifdef SCARS_HAVE_RECOMP_ASPMAIN
+    static const bool use_recompiled_audio = [] {
+        const char* value = std::getenv("SCARS_RECOMP_AUDIO");
+        return value != nullptr && std::strcmp(value, "0") != 0;
+    }();
+    if (use_recompiled_audio && task->t.type == M_AUDTASK) {
+        if (task->t.data_size == 0) {
+            return &empty_audio_task;
+        }
+        return &scarsAspMain;
+    }
+#endif
     return &trace_ucode;
 }
 
