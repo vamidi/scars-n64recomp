@@ -164,12 +164,13 @@ appears as `Core.ARM <Critical> ... ExceptionRaised` with a register dump.
 - **Console validation is pending.** The build and the headless Eden boot are
   verified; the RT64/NXVK road (first frame on hardware, dock/undock swapchain
   rebuild, controller mapping) has not been run on a Switch.
-- **800 MiB RDRAM window.** S.C.A.R.S reads hardware registers inline at
+- **Sparse RDRAM window.** S.C.A.R.S reads hardware registers inline at
   `0xA4xxxxxx` and the KSEG1 cart alias at `0xB0000000`, i.e. RDRAM offsets
-  `0x24000000` and `0x30000000`. The Switch target therefore allocates an
-  800 MiB window. It works on Eden and fits the application applet budget, but
-  a sparse mapping (reserve + map only the used pages) is the obvious
-  follow-up.
+  `0x24000000` and `0x30000000`. The Switch target reserves the 800 MiB span
+  with libnx `virtmemFindStack` (svcMapMemory only accepts stack-region
+  destinations) and backs 32 MiB RDRAM/heap + 16 MiB MMIO + 8 MiB cart alias.
+  `mmap.log` records the reservation and each region; a failure there is the
+  first thing to check if the applet cannot allocate.
 - **Timer thread is not detached on Switch.** devkitA64 newlib's
   `pthread_detach` blocks under Eden while the timer thread is running; the
   thread is left joinable for the process lifetime instead.

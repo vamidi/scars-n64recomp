@@ -3440,3 +3440,52 @@ Set-Content "$dest\headless.txt" "1"
 
 The session 20 audio verdict. The Switch port does not change the PC audio
 route: the recompiled `aspMain` remains the default.
+
+---
+
+## Session 21 addendum - 2026-11-29 - first console launch: sparse guest mapping
+
+The first console run of `sdmc:/switch/scars/scars.nro` logged:
+
+```text
+[scars] switch memory: total=3285 MiB used=3281 MiB heap=0x4+0 MiB aslr=0xC+0 MiB applet=0
+[scars] validating ROM 'sdmc:/switch/scars/scars.z64' (XXH3-64 0x4C035BA764A51971)
+[scars] SDL 2.0.14 ready
+[scars] starting recomp: allocating guest memory
+[scars] MESSAGE BOX: Failed to allocate memory!
+```
+
+and `mmap.log`:
+
+```text
+reserved 0x32000000 bytes at 0x48c6850000
+map region 0x0+0x2000000 FAILED (svcMapMemory 0xDC01)
+```
+
+`0xDC01` = `MAKERESULT(1, 110)` = **KernelError_InvalidMemoryRange**. The
+800 MiB flat `aligned_alloc` cannot be satisfied by the applet heap, and
+`svcMapMemory` only accepts destinations in the **stack region** (libnx mirrors
+thread stacks there). The ASLR region is rejected.
+
+Fix (`thirdparty/N64ModernRuntime` `300067d` and superproject `2d51fe1`):
+
+- `mmap` reserves the 800 MiB span with `virtmemFindStack` (not
+  `virtmemFindAslr`) and backs only:
+  - 32 MiB at offset 0 (RDRAM + librecomp heap),
+  - 16 MiB at `0x24000000` (SP/DP/MI/VI/AI/PI/SI registers),
+  - 8 MiB at `0x30000000` (KSEG1 cart alias).
+- `recomp::mem_size` is 32 MiB on Switch, so `init_heap` stays inside the
+  backed window.
+- `mmap.log` records the reservation and each region; `scars-log.txt` starts
+  with the applet memory layout and the status line includes `dev_frames`.
+
+The same sparse mapping boots under Eden (mmap.log shows all three regions
+mapping at a stack-region base). The console retest is pending: the FTP server
+was refusing connections when the new NRO was ready to upload.
+
+### Eden audio note (not port-specific)
+
+The AI audio task chain can stop at RSP task #3 under Eden
+(`ai_done=0`, `dev_frames` frozen). This reproduces with the old flat 800 MiB
+build too, so it is an Eden SDL-audio timing issue; it does not track the
+mapping change. Console audio is still unvalidated.
