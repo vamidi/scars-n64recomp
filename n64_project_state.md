@@ -2880,3 +2880,113 @@ The AI interrupt is not a VI event: keep it off the retrace cadence.
 **Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks are
 committed first, then the superproject; measure before fixing. Enabling
 `SCARS_KYUJO_RSP` makes the distribution GPL-3.0.
+
+---
+
+## Session 17 - 2026-11-29 - deterministic input script; race-length audio validation
+
+### Input script
+
+`SCARS_INPUT_SCRIPT` schedules controller pulses on the **game's retrace
+counter**, not host time, so a sequence lands at the same point in every run:
+
+```
+<start>[-<end>]/<period>:<controls>:<hold-frames>
+<start>:<controls>:<hold-frames>
+```
+
+Controls are case-insensitive and joined with `+`: `START`, `A`, `B`, `Z`,
+`L`, `R`, `UP`, `DOWN`, `LEFT`, `RIGHT`, `CUP`, `CDOWN`, `CLEFT`, `CRIGHT`,
+plus analogue pseudo-names `SL/SR/SU/SD`. Holds under ~10 frames can fall
+between the guest's input polls; use a repeating entry for menus. The runtime
+exports `scars_vi_count()` for this (`N64ModernRuntime` commit `a0cffe8`).
+`SCARS_INPUT_DEBUG=1` logs the button/stick value the guest actually read.
+
+The stable cup sequence found by calibration is:
+
+```
+1200-1900/60:START:10          # title -> language -> cup, Start only
+2400-20000/60:A:50             # A only once the race is running
+```
+
+**Do not press A during the cup/menu transition.** Every run that mashed A in
+the menus had a high chance of an ACCESS_VIOLATION at the race load; the
+Start-only path reached the race repeatedly. Start at/after ~frame 1200 is
+needed (the title is not up earlier), and a single short Start pulse is often
+missed, hence the repeat.
+
+### Exact-backend race validation (measured)
+
+159 s run with the script above, `SCARS_RSP_INTERPRETER=1 SCARS_AUDIO_HLE=0
+SCARS_AUDIO_CAPTURE=1`:
+
+| metric | value |
+|---|---|
+| captured audio | 3,505,808 frames / 158.99 s |
+| supply | **22,050.49 frames/s** (22,050 = +0.002%) |
+| buffers | 3956 (3737 x 1760 samples, 219 x 1984) |
+| under-runs | **16 events / 1856 frames (84 ms)**, all in the first ~6 s |
+| queue cap / fatal | 0 / 0 |
+| capture | `build/windows-x64-release/bin/audio_capture.wav` (peak 32768, RMS 11644) |
+
+This is the full race-length audio result: no drift and no steady-state
+under-runs. A separate exact cup-race capture ran 107.87 s / 2625 buffers with
+no fatal.
+
+### Blockers found (game/port side, not audio)
+
+1. **Missing recompiled function.** The cup path calls `0x80252160`; the
+   recompiler answers `Failed to find function at 0x80252160` and the process
+   ends. It appears during a long race (~4.5 min) and during a cup round
+   transition. The address is not in `build/symbols/scars.symbols.toml` nor in
+   the generated corpus, so the symbol map/overlay needs that entry before a
+   full cup can complete.
+2. **Random race-load ACCESS_VIOLATION.** About half of the runs that press A
+   through the menus crash in generated game code at race start (different
+   call sites each time). Start-only menus avoid it most of the time.
+3. **The car does not finish without a real driving line.** Holding A keeps
+   the clock and engine audio going, but with no steering the car never
+   completes the laps before the missing-function path. A first analogue
+   steering entry (`2400-60000/180:SR:120,2520-60000/180:SL:60`) is supported
+   but was not tuned to a track.
+4. **Retire works, but does not bypass (1).** Pause then `DOWN x3`, `A`, `A`
+   selects RETIRE; it advanced one cup round and then hit the missing
+   function during the next round's loading/standings.
+
+### Diagnostic fix
+
+The VI-origin stall detector used to dump and then freeze a healthy game on a
+static screen (the race results/pause screen keeps the same framebuffer while
+music continues). It now requires the RSP counter to be static as well, logs a
+single line, and only performs the heavy scheduler dump when
+`SCARS_STALL_DUMP=1`. This is what allowed the 159 s and 10-minute runs to
+finish instead of hanging at the first static screen.
+
+---
+
+## HANDOVER - resume here (session 17 end)
+
+Working: boot, menus, cup select, race, Controller Pak saving, scheduler, HLE
+fallback, exact-aspMain audio. Exact audio is validated over a 159 s race at
+22,050.49 frames/s with 84 ms of under-run (all at start) and no drift. The
+deterministic input script reaches Carbon Cup/Aztec and drives with A.
+
+Open (game side, blocking a full cup):
+- recompile/locate `0x80252160` (missing overlay/function) so a cup round
+  transition and the ~4.5 min race path can run;
+- the random race-load ACCESS_VIOLATION when A is pressed through the menus;
+- a track-following steering entry (analogue stick support is in place) so the
+  car finishes laps instead of idling into the missing-function path.
+
+Open (audio side): the HLE's 0.2 mix correlation (level matched); the exact
+backend's post-load queue cushion is ~200 ms (no under-runs).
+
+**Do not re-open:** the Controller Pak detection chain (session 7), the
+scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), the
+session-5 HLE tuning as if it were sample-accurate (session 12), the
+generated-aspMain boot shim without the combined boot+main image (session 14),
+or the AI interrupt as a VI event.
+
+**Constraints:** unchanged - `thirdparty/rt64` untouched; runtime forks are
+committed first, then the superproject; measure before fixing. Enabling
+`SCARS_KYUJO_RSP` makes the distribution GPL-3.0.

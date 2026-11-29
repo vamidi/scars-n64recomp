@@ -7,8 +7,12 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 #include <SDL.h>
+
+extern "C" uint64_t scars_vi_count();
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -39,6 +43,167 @@ constexpr uint16_t kCUp = 0x0008;
 constexpr uint16_t kCDown = 0x0004;
 constexpr uint16_t kCLeft = 0x0002;
 constexpr uint16_t kCRight = 0x0001;
+
+// Deterministic input script. SCARS_INPUT_SCRIPT is a comma-separated list of
+// pulses scheduled on the game's retrace counter (not wall time), so the same
+// sequence runs at the same point in every run:
+//
+//   <start>[-<end>]/<period>:<buttons>:<hold>
+//   <start>:<buttons>:<hold>
+//
+// e.g. "1200-1900/60:START:10,2400-60000/60:A:50,2400-60000/240:SR:180"
+// Button names are case-insensitive and joined with '+': START, A, B, Z, L, R,
+// UP, DOWN, LEFT, RIGHT, CUP, CDOWN, CLEFT, CRIGHT. Analogue stick pseudo-names
+// are SL/SR/SU/SD (or STICKLEFT/STICKRIGHT/STICKUP/STICKDOWN); they set the
+// stick instead of a button and can be combined with one. Holds shorter than
+// ~10 frames can fall between the guest's input polls; use a repeat for menus.
+struct InputPulse {
+    uint64_t start = 0;
+    uint64_t end = 0;
+    uint64_t period = 0;
+    uint64_t hold = 1;
+    uint16_t buttons = 0;
+    float stick_x = 0.0f;
+    float stick_y = 0.0f;
+    bool was_active = false;
+};
+
+std::vector<InputPulse> g_input_script;
+bool g_input_script_loaded = false;
+
+bool name_equals(const std::string& name, const char* lower) {
+    if (name.size() != std::strlen(lower)) {
+        return false;
+    }
+    for (size_t i = 0; i < name.size(); i++) {
+        const char c = name[i] >= 'A' && name[i] <= 'Z' ? static_cast<char>(name[i] - 'A' + 'a') : name[i];
+        if (c != lower[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void parse_controls(const std::string& text, uint16_t* buttons, float* stick_x, float* stick_y) {
+    size_t begin = 0;
+    while (begin <= text.size()) {
+        const size_t plus = text.find('+', begin);
+        const std::string name = text.substr(begin, plus == std::string::npos ? std::string::npos : plus - begin);
+        if (name_equals(name, "start") || name_equals(name, "s")) { *buttons |= kStart; }
+        else if (name_equals(name, "a")) { *buttons |= kA; }
+        else if (name_equals(name, "b")) { *buttons |= kB; }
+        else if (name_equals(name, "z")) { *buttons |= kZ; }
+        else if (name_equals(name, "l")) { *buttons |= kL; }
+        else if (name_equals(name, "r")) { *buttons |= kR; }
+        else if (name_equals(name, "up") || name_equals(name, "dup")) { *buttons |= kUp; }
+        else if (name_equals(name, "down") || name_equals(name, "ddown")) { *buttons |= kDown; }
+        else if (name_equals(name, "left") || name_equals(name, "dleft")) { *buttons |= kLeft; }
+        else if (name_equals(name, "right") || name_equals(name, "dright")) { *buttons |= kRight; }
+        else if (name_equals(name, "cup") || name_equals(name, "c1")) { *buttons |= kCUp; }
+        else if (name_equals(name, "cdown") || name_equals(name, "c2")) { *buttons |= kCDown; }
+        else if (name_equals(name, "cleft") || name_equals(name, "c3")) { *buttons |= kCLeft; }
+        else if (name_equals(name, "cright") || name_equals(name, "c4")) { *buttons |= kCRight; }
+        else if (name_equals(name, "sl") || name_equals(name, "stickleft")) { *stick_x -= 1.0f; }
+        else if (name_equals(name, "sr") || name_equals(name, "stickright")) { *stick_x += 1.0f; }
+        else if (name_equals(name, "su") || name_equals(name, "stickup")) { *stick_y += 1.0f; }
+        else if (name_equals(name, "sd") || name_equals(name, "stickdown")) { *stick_y -= 1.0f; }
+        if (plus == std::string::npos) {
+            break;
+        }
+        begin = plus + 1;
+    }
+}
+
+void load_input_script() {
+    if (g_input_script_loaded) {
+        return;
+    }
+    g_input_script_loaded = true;
+    const char* env = std::getenv("SCARS_INPUT_SCRIPT");
+    if (env == nullptr || env[0] == '\0') {
+        return;
+    }
+    std::string rest = env;
+    while (!rest.empty()) {
+        const size_t comma = rest.find(',');
+        const std::string entry = rest.substr(0, comma);
+        rest = comma == std::string::npos ? std::string{} : rest.substr(comma + 1);
+
+        const size_t first = entry.find(':');
+        const size_t second = first == std::string::npos ? std::string::npos : entry.find(':', first + 1);
+        if (first == std::string::npos || second == std::string::npos) {
+            logf("input script: ignoring malformed entry '%s'", entry.c_str());
+            continue;
+        }
+
+        InputPulse pulse;
+        parse_controls(entry.substr(first + 1, second - first - 1), &pulse.buttons, &pulse.stick_x, &pulse.stick_y);
+        pulse.hold = std::strtoull(entry.c_str() + second + 1, nullptr, 10);
+        if (pulse.hold == 0) {
+            pulse.hold = 1;
+        }
+
+        const std::string range = entry.substr(0, first);
+        const size_t slash = range.find('/');
+        const size_t dash = range.find('-');
+        if (dash != std::string::npos) {
+            pulse.start = std::strtoull(range.c_str(), nullptr, 10);
+            pulse.end = std::strtoull(range.c_str() + dash + 1, nullptr, 10);
+        } else {
+            pulse.start = std::strtoull(range.c_str(), nullptr, 10);
+            pulse.end = pulse.start;
+        }
+        if (slash != std::string::npos) {
+            pulse.period = std::strtoull(range.c_str() + slash + 1, nullptr, 10);
+        }
+
+        if (pulse.buttons == 0 && pulse.stick_x == 0.0f && pulse.stick_y == 0.0f) {
+            logf("input script: entry '%s' has no known controls", entry.c_str());
+            continue;
+        }
+        logf("input script: %llu..%llu/%llu buttons=0x%04X stick=(%.2f,%.2f) hold=%llu",
+             (unsigned long long)pulse.start, (unsigned long long)pulse.end,
+             (unsigned long long)pulse.period, pulse.buttons, pulse.stick_x, pulse.stick_y,
+             (unsigned long long)pulse.hold);
+        g_input_script.push_back(pulse);
+    }
+}
+
+void apply_input_script(uint16_t* buttons, float* x, float* y) {
+    if (!g_input_script_loaded) {
+        load_input_script();
+    }
+    const uint64_t frame = scars_vi_count();
+    float stick_x = 0.0f;
+    float stick_y = 0.0f;
+    bool any_stick = false;
+    for (InputPulse& pulse : g_input_script) {
+        bool active = false;
+        if (pulse.period == 0) {
+            active = frame >= pulse.start && frame < pulse.start + pulse.hold;
+        } else {
+            active = frame >= pulse.start && frame <= pulse.end &&
+                     ((frame - pulse.start) % pulse.period) < pulse.hold;
+        }
+        if (active) {
+            *buttons |= pulse.buttons;
+            if (pulse.stick_x != 0.0f || pulse.stick_y != 0.0f) {
+                stick_x += pulse.stick_x;
+                stick_y += pulse.stick_y;
+                any_stick = true;
+            }
+        }
+        if (active && !pulse.was_active) {
+            logf("input script: frame %llu press 0x%04X stick=(%.2f,%.2f)",
+                 (unsigned long long)frame, pulse.buttons, pulse.stick_x, pulse.stick_y);
+        }
+        pulse.was_active = active;
+    }
+    if (any_stick) {
+        *x = (std::max)(-1.0f, (std::min)(1.0f, stick_x));
+        *y = (std::max)(-1.0f, (std::min)(1.0f, stick_y));
+    }
+}
 
 void open_controller(int index) {
     if (g_controllers[index] != nullptr) {
@@ -272,6 +437,7 @@ bool sdl_input_poll(int controller, uint16_t* buttons, float* x, float* y) {
     if (keys[SDL_SCANCODE_S]) { stick_y -= 1.0f; }
     *x = stick_x;
     *y = stick_y;
+    apply_input_script(buttons, x, y);
     return true;
 }
 

@@ -424,22 +424,30 @@ void on_vi() {
         }
         else if (!stall_dumped && rsp_now > 0 && index - last_rsp_change_vis >= 120) {
             stall_dumped = true;
-            scars_sched_dump_recent("rsp task counter stopped advancing");
+            logf("stall detector: RSP task counter static at vis=%llu", index);
+            if (std::getenv("SCARS_STALL_DUMP") != nullptr) {
+                scars_sched_dump_recent("rsp task counter stopped advancing");
+            }
         }
 
         // A second failure mode leaves the RSP/audio threads alive but the game
         // main thread parked, so the framebuffer never swaps. The RSP check
-        // above cannot see it; watch the VI origin instead. This is sampled once
-        // per 120 VIs, so two unchanged samples (~4 s) is a genuine no-swap.
+        // above cannot see it; watch the VI origin instead. Require the RSP
+        // counter to be static too: a results or pause screen is allowed to show
+        // the same framebuffer while music (RSP audio tasks) keeps running, and
+        // dumping there used to freeze the VI thread on a healthy game.
         if (!stall_dumped) {
             const unsigned long long origin_now = ultramodern::renderer::get_vi_regs()->VI_ORIGIN_REG;
             if (origin_now != last_origin_here) {
                 last_origin_here = origin_now;
                 last_origin_change_vis = index;
             }
-            else if (index - last_origin_change_vis >= 120) {
+            else if (rsp_now == last_rsp_here && index - last_origin_change_vis >= 120) {
                 stall_dumped = true;
-                scars_sched_dump_recent("VI origin unchanged for 120 retraces");
+                logf("stall detector: VI origin and RSP counter static at vis=%llu", index);
+                if (std::getenv("SCARS_STALL_DUMP") != nullptr) {
+                    scars_sched_dump_recent("VI origin unchanged for 120 retraces");
+                }
             }
         }
 
