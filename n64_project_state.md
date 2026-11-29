@@ -3198,4 +3198,84 @@ Not fixed yet. The interleave, the 16 SSV stores, the DMA and the
 game's own `0x0A` window copy plus the `ENVMIXER` envelope/mix. The next step
 is the `ENVMIXER` envelope arithmetic (the parameter block at RDRAM
 `0x58090/0x580E0`; its last quad holds the dry/aux amounts), not the vector
-load/store forms. The HLE remains the default/plausible path.
+load/store forms. The HLE was the default/plausible path at that time; session 20
+supersedes it: the recompiled real `aspMain` is the default and the HLE is
+fallback-only (it has known pitch/aux bugs).
+
+---
+
+## Session 20 - 2026-11-29 - recompiled aspMain is the default; HLE is fallback-only
+
+### RULE: do not use the HLE
+
+The HLE is a re-implementation, not the real ucode, and it has two known content
+bugs:
+
+- `SCARS_AUDIO_HLE_PITCH_SCALE=0.689` makes the music flat/slow; the real ucode
+  uses the game's pitch word verbatim.
+- `SCARS_AUDIO_HLE_AUX_GAIN=0.24` (a fixed reverb return) reads as a second,
+  slightly delayed copy of the music ("two audio playing through each other").
+
+Its stereo image is synthetic. Do not use the HLE for listening, validation, or
+as the reference. It is kept only as a last-resort fallback if the recompiled
+task fails.
+
+### The recompiled aspMain is the default (and stable)
+
+The audio now runs the real microcode through RSPRecomp (`scarsAspMain`), the
+same route DKR uses. DKR is **not** an HLE game: it recompiles the real
+`aspMain` (`runtime-recomp/RecompiledRSP/aspMain.cpp` + `GetRspMicrocode`).
+
+Root cause of the earlier race crash/artifacts: the main aspMain branches into
+the boot ucode's low 0x80 bytes (DMA-wait/refill/halt at hardware
+`0x028/0x02C/0x03C/0x058/0x064/0x07C`). Recompiling the main alone left those
+targets undefined, and the label workaround made them exit with
+`UnhandledJumpTarget`; at the race load that aborted the audio task and
+corrupted the shared RDRAM.
+
+Fix:
+
+- `tools/build_rsp_image.py` builds the post-boot IMEM image: boot low page at
+  file `0x000..0x07F`, main at `0x080..0xFFF`, with file `0x00` patched from the
+  boot cold entry `j 0x064` to `j 0x080`.
+- `recomp/rsp/aspMain.toml` uses `text_address = 0x1000` (link = 0x1000 +
+  hardware PC), so the entry is the main at `0x1080` and every boot-page branch
+  resolves to real code.
+- The runtime has DKR's zero-command guard (`data_size == 0` -> empty task ->
+  `Broke`).
+- `get_trace_rsp_microcode` (`src/runtime/trace_backend.cpp`) prefers the
+  recompiled ucode by default. `SCARS_AUDIO_HLE=1` or `SCARS_RECOMP_AUDIO=0`
+  selects the HLE fallback; `SCARS_RSP_INTERPRETER=1` selects the Kyujo
+  interpreter.
+
+### Measured
+
+Deterministic script `1200-1900/60:S:10,2400-60000/60:A:50`, recompiled default,
+75 s:
+
+| metric | value |
+|---|---|
+| crash / ACCESS_VIOLATION | none |
+| captured | 1,623,360 frames |
+| RMS | 0.0787 |
+| peak | +20030 / -20970 (no clipping) |
+| L/R correlation | 0.9976 |
+
+The recompiled output is near-mono for this game state. That is what the real
+ucode computes here; the HLE's wider stereo is synthetic. Do not "fix" this by
+switching to the HLE. If the retail mix should be wider, the remaining work is
+the per-voice `ENVMIXER` parameter block / SETVOL timing feeding the ucode, not
+the recompiler.
+
+### Commits
+
+- `4e56c5b` recompiled aspMain runs (main-only 0x1080, default).
+- `080bdf0` temporary HLE default (reverted).
+- `ded2a60` restore the recompiled default (the good-sounding config).
+- `382e977` boot-page + main combined image (ABI fix; no more race crash).
+
+### Do not re-open
+
+The Controller Pak chain (session 7), scheduler stall (session 8), rumble
+`PFS_ERR_DEVICE` (session 10), session-5 HLE tuning as sample-accurate
+(session 12), or the AI interrupt as a VI event.
