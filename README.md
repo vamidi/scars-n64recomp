@@ -1,14 +1,53 @@
 # scars-n64recomp
 
-Static recompilation of **S.C.A.R.S** (Nintendo 64) to native PC, in the same
-layout as the Tales of Legendia PS2 recomp: engine checkouts live under
-`thirdparty/`, the game/runtime code lives under `src/`, and CMake drives both.
+Static recompilation of **S.C.A.R.S** (Nintendo 64) to native PC, with a
+Nintendo Switch target in progress. Same layout as the Tales of Legendia PS2
+recomp: engine checkouts live under `thirdparty/`, the game/runtime code lives
+under `src/`, and CMake drives both.
 
 > No game code, ROM, or generated output is tracked or distributed. You supply
 > your own lawfully obtained ROM and the ELF/symbols produced locally from it.
 
-Live status and the ordered roadmap to a playable build:
+Live status and the ordered history/roadmap:
 [`n64_project_state.md`](n64_project_state.md).
+
+## Current status (2026-11-29)
+
+Playable on PC:
+
+- boot, title, menus, cup select, race; **WASD** steer, **C** item, **E** jump;
+- RT64 renderer through SDL2;
+- Controller Pak saving;
+- deterministic input scripting and audio capture for validation;
+- audio runs the **real `aspMain` microcode** (RSPRecomp, the same route DKR
+  uses). The C++ HLE is a fallback only — see below.
+
+Latest validated race run (75 s, deterministic `START`/`A` script):
+
+| metric | value |
+|---|---|
+| crash / ACCESS_VIOLATION | none |
+| captured | 1,623,360 frames |
+| RMS | 0.0787 |
+| peak | +20030 / -20970 (no clipping) |
+| L/R correlation | 0.9976 |
+
+The authentic ucode mix is near-mono for this game state. The HLE's wider
+stereo is synthetic, not the hardware mix.
+
+## Audio backends
+
+| Backend | Selection | Notes |
+|---|---|---|
+| **Recompiled `aspMain`** (default) | no env | Real ucode via RSPRecomp; authentic pitch and reverb. |
+| HLE (`audio_hle.cpp`) | `SCARS_AUDIO_HLE=1` or `SCARS_RECOMP_AUDIO=0` | Fallback only. **Known bugs:** the 0.689 pitch scale shifts the music and the 0.24 reverb return doubles it ("two audio through each other"). Do not use for listening or validation. |
+| Kyujo interpreter (optional) | `SCARS_RSP_INTERPRETER=1` | Exact reference; requires a GPL build (`-DSCARS_KYUJO_RSP=ON`). |
+
+The recompiled path recompiles the real boot-page + main IMEM image
+(`tools/build_rsp_image.py` → `RSPRecomp` → `build/generated_rsp/aspMain.cpp`).
+The main's handlers branch into the boot ucode's low page, so main-only
+recompilation crashes at the race load; the combined image and the `0x1080`
+entry base are required.
 
 ## Layout
 
@@ -16,26 +55,22 @@ Live status and the ordered roadmap to a playable build:
 |------|---------|
 | `thirdparty/n64recomp` | Your N64Recomp fork (`vamidi/n64recomp`): the recompiler, RSPRecomp and shared headers |
 | `thirdparty/N64ModernRuntime` | N64 runtime: `ultramodern` (libultra replacement) and `librecomp` (recomp runtime) |
+| `thirdparty/kyujo_rsp` | Optional GPL RSP interpreter (exact backend) |
 | `cmake/ScarsRuntime.cmake` | Wires N64ModernRuntime into the build against your fork |
 | `cmake/ScarsGeneratedPayload.cmake` | Compiles and links the N64Recomp output |
 | `recomp/scars.toml` | N64Recomp configuration (ROM + symbols paths, output directory) |
+| `recomp/rsp/aspMain.toml` | RSPRecomp configuration for the real audio microcode |
 | `tools/generate_aot.ps1` | One-shot AOT pipeline: Ghidra → n64sym → N64Recomp |
+| `tools/build_rsp_image.py` | Builds the boot-page + main IMEM image for RSPRecomp |
+| `tools/patch_rsp_labels.py` | Defines unreachable boot-page return labels in the generated ucode |
 | `tools/ghidra` | Headless scripts that seed analysis and export the symbols TOML |
 | `tools/merge_symbols.py` | Merges n64sym libultra names into the Ghidra symbol map |
-| `src/runtime` | The `scars` executable |
+| `src/runtime` | The `scars` executable (RT64, SDL, audio, input, pak) |
 | `build/generated` | N64Recomp output (gitignored) |
+| `build/generated_rsp` | RSPRecomp output (gitignored) |
+| `docs/SWITCH.md` | Nintendo Switch target notes |
 
 ## Submodules
-
-The checkouts were added with:
-
-```sh
-git submodule add https://github.com/vamidi/n64recomp thirdparty/n64recomp
-git submodule add https://github.com/N64Recomp/N64ModernRuntime thirdparty/N64ModernRuntime
-git submodule update --init --recursive
-```
-
-On a fresh clone:
 
 ```sh
 git clone --recurse-submodules git@github.com:vamidi/scars-n64recomp.git
@@ -57,33 +92,31 @@ git commit -m "Update N64Recomp"
 - Ninja
 - A C++20 compiler: Clang 16+, clang-cl, or MSVC 2022+
 - Git (submodules)
+- For the PC window: SDL2 and RT64 (`powershell -File tools/fetch_rt64.ps1`)
 - For AOT generation: Ghidra 12 (`SCARS_GHIDRA_DIR`), Python 3, and n64sym
   (auto-downloaded on first run)
-
-No SDL/renderer dependency yet; the runtime executable is still a scaffold.
+- For the Switch target: devkitPro (devkitA64 + libnx), `switch-sdl2`, and NXVK;
+  see [`docs/SWITCH.md`](docs/SWITCH.md)
 
 ## Build
 
 ### Windows
 
 Run from an **x64 Native Tools Command Prompt for Visual Studio** (or after
-`vcvars64.bat`), so the compiler is on `PATH`:
+`vcvars64.bat`):
 
 ```bat
 cmake --preset windows-x64-release
 cmake --build --preset windows-x64-release
 ```
 
-With clang-cl explicitly (paths from the Visual Studio installer are used by
-the ToL build too):
+Add `-DSCARS_KYUJO_RSP=ON` for the optional GPL exact interpreter.
 
-```bat
-cmake -S . -B build/clang -G Ninja ^
-  -DCMAKE_C_COMPILER="C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe" ^
-  -DCMAKE_CXX_COMPILER="C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin/clang-cl.exe" ^
-  -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build build/clang
-```
+Outputs land in `build/<preset>/bin`:
+
+- `N64Recomp` — the recompiler
+- `RSPRecomp` — the RSP microcode recompiler
+- `scars.exe` — the game
 
 ### Linux / macOS
 
@@ -92,19 +125,37 @@ cmake --preset linux-x86_64-release   # or macos-arm64-release
 cmake --build --preset linux-x86_64-release
 ```
 
-Outputs land in `build/<preset>/bin`:
+### Nintendo Switch
 
-- `N64Recomp` — the recompiler
-- `RSPRecomp` — the RSP microcode recompiler
-- `scars` — the game runtime (scaffold until a renderer is wired up)
+See [`docs/SWITCH.md`](docs/SWITCH.md). The short version:
+
+```sh
+cmake --preset switch
+cmake --build --preset switch
+# -> build/switch/scars.nro
+```
+
+## Running
+
+Put your ROM at `data/scars.z64` (or next to the executable) and run
+`build/<preset>/bin/scars.exe`. Useful environment variables:
+
+| Variable | Effect |
+|---|---|
+| `SCARS_USER_DIR` | Override the save/config directory |
+| `SCARS_INPUT_SCRIPT` | Deterministic controller schedule, e.g. `1200-1900/60:S:10,2400-60000/60:A:50` |
+| `SCARS_AUDIO_CAPTURE=1` | Write `audio_capture.pcm`/`.sizes` of everything queued |
+| `SCARS_AUDIO_HLE=1` | HLE fallback (not recommended; see above) |
+| `SCARS_RSP_INTERPRETER=1` | Kyujo exact interpreter (GPL build) |
+| `SCARS_AUDIO_PACING=1` | AI submission diagnostics |
 
 ## AOT generation (static recompilation)
 
 N64Recomp translates code from a function map: `section → functions (name,
-vram, size)`. That map is metadata, not decompiled C. `tools/generate_aot.ps1`
-builds it automatically from your own dump:
+vram, size)`. That map is metadata, not decompiled C.
+`tools/generate_aot.ps1` builds it automatically from your own dump:
 
-1. Put your dump at `data/scars.z64` (Europe `.z64`).
+1. Put your dump at `data/scars.z64`.
 2. Run the pipeline:
 
 ```bat
@@ -128,19 +179,19 @@ What it does:
   size, and fills functions the signature scan misses.
 - **N64Recomp** emits C into `build/generated`.
 
-Current output: **841 functions → 15 `funcs_*.c` files** (~12 MB of C), plus
-`funcs.h`, `lookup.cpp` and `recomp_overlays.inl` (18 files total).
+Current output: **848 functions → 15 `funcs_*.c` files** plus `funcs.h`,
+`lookup.cpp` and `recomp_overlays.inl`.
 
-3. Build with the corpus linked:
+3. Recompile the audio microcode and build with both corpora linked:
 
 ```bat
+cmake --build build/windows-x64-release --target generate-rsp
 cmake --preset windows-x64-release -DSCARS_LINK_GENERATED=ON
 cmake --build --preset windows-x64-release
 ```
 
-If you later obtain a disassembly ELF with mdebug symbols, set `elf_path`
-instead of `symbols_file_path` in `recomp/scars.toml` and run
-`cmake --build ... --target recompile`.
+`generate-rsp` builds the boot-page + main image, runs RSPRecomp, and patches the
+unreachable boot-page labels.
 
 ## CMake options
 
@@ -149,9 +200,12 @@ instead of `symbols_file_path` in `recomp/scars.toml` and run
 | `SCARS_BUILD_RECOMPILER` | `ON` | Build the tools from `thirdparty/n64recomp` |
 | `SCARS_BUILD_RUNTIME` | `ON` | Build `ultramodern`, `librecomp`, and `scars` |
 | `SCARS_LINK_GENERATED` | `OFF` | Compile/link the corpus in `SCARS_GENERATED_DIR` |
+| `SCARS_RENDERER_SDL_RT64` | `ON` | Build the SDL2 + RT64 renderer backend |
+| `SCARS_KYUJO_RSP` | `OFF` | Optional GPL Kyujo RSP interpreter (exact backend) |
 | `SCARS_N64RECOMP_DIR` | `thirdparty/n64recomp` | Recompiler checkout to build |
 | `SCARS_MODERN_RUNTIME_DIR` | `thirdparty/N64ModernRuntime` | Runtime checkout |
 | `SCARS_GENERATED_DIR` | `build/generated` | N64Recomp output directory |
+| `SCARS_SWITCH` | off | devkitA64 + libnx + NXVK target (set by the `switch` preset) |
 | `SCARS_GENERATED_OPTFLAGS` | compiler-dependent | Flags for generated translation units |
 
 ## Why librecomp is compiled manually
@@ -162,12 +216,25 @@ N64Recomp checkout, which would clash with `thirdparty/n64recomp`. Instead,
 from your fork. Updating N64ModernRuntime only needs a re-run of CMake; new
 librecomp sources are picked up by the glob.
 
-## Next step: the renderer
+## Next: Nintendo Switch port
 
-`src/runtime/main.cpp` is a placeholder. A playable build still needs a
-renderer backend (RT64 or equivalent) plus the audio/input/RSP callbacks passed
-to `recomp::start()` — the equivalent of the `src/gfx` layer in the ToL
-project.
+The PC build is the reference implementation; the Switch target is the next
+work item.
+
+- **Reference port:** [`D:\Personal\C++\dkr-n64recomp`](../dkr-n64recomp) is a
+  working Diddy Kong Racing N64 recomp with a Switch target. Use it for the
+  build layout, the devkitPro/NXVK wiring, the SDL2/RT64 backend, the RSP/audio
+  task integration, and the NRO packaging. It recompiles the real `aspMain`
+  (it is not an HLE game), which is the same audio route this project now uses.
+- **Testing:** use **Eden** and the **Eden CLI** to run the NRO on PC before
+  console testing. Eden is a Yuzu-family Switch emulator; its CLI can launch
+  the built NRO directly.
+- **Skill:** the **`switch-homebrew`** skill is available to help with
+  devkitPro/libnx/audio/graphics details for the port.
+
+See [`docs/SWITCH.md`](docs/SWITCH.md) for the current Switch build notes
+(devkitA64, libnx, `switch-sdl2`, NXVK, and the Linux/WSL shader-compiler
+requirement for RT64).
 
 ## Legal
 
@@ -176,3 +243,7 @@ not affiliated with or endorsed by the S.C.A.R.S rightsholders. All trademarks
 and copyrighted game material belong to their respective owners. The original
 code in this repository is MIT licensed (see `LICENSE`); the submodules retain
 their own licenses.
+
+`thirdparty/kyujo_rsp` is **GPL-3.0**. Building with `SCARS_KYUJO_RSP=ON`
+(the optional exact interpreter) makes the resulting binary subject to the GPL;
+the default build does not include it.
