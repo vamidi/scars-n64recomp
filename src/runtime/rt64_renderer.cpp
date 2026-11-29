@@ -186,6 +186,10 @@ public:
         RT64::Application::Core core{};
 #ifdef _WIN32
         core.window = window_handle.window;
+#elif defined(__SWITCH__)
+        // Only used as a non-null "window supplied" marker: the project's
+        // ApplicationWindow replacement presents into nwindowGetDefault().
+        core.window = reinterpret_cast<decltype(core.window)>(window_handle);
 #else
         core.window = window_handle;
 #endif

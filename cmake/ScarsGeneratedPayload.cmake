@@ -39,5 +39,13 @@ function(scars_link_generated_payload target)
     endif()
 
     target_link_libraries(${target} PRIVATE scars_generated)
+    if(NOT MSVC)
+        # GNU ld resolves static archives strictly left to right. The generated
+        # corpus references libultra replacements in ultramodern/librecomp and
+        # those can reference the corpus, so repeat the archives (CMake's
+        # LINK_GROUP RESCAN is not available for this toolchain).
+        target_link_libraries(${target} PRIVATE
+            ultramodern librecomp scars_generated ultramodern librecomp)
+    endif()
     target_compile_definitions(${target} PRIVATE SCARS_LINK_GENERATED=1)
 endfunction()

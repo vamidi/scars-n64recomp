@@ -1,0 +1,399 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f4ecee6..6a0bed8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -335,7 +335,14 @@ if (WIN32)
+     set(SDL2_LIBRARIES "SDL2" "SDL2main")
+     link_directories("${PROJECT_SOURCE_DIR}/src/contrib/mupen64plus-win32-deps/SDL2-2.26.3/lib/x64")
+ else()
+-    find_package(SDL2 REQUIRED)
++    if (SCARS_SWITCH)
++        # devkitPro's toolchain prefers config packages and its switch SDL2
++        # config package hard-codes /opt/devkitpro. Resolve the portlib through
++        # the project's module so the Windows install works.
++        find_package(SDL2 REQUIRED MODULE)
++    else()
++        find_package(SDL2 REQUIRED)
++    endif()
+ endif()
+ 
+ message(STATUS "${SDL2_INCLUDE_DIRS} ${SDL2_LIBRARIES}")
+diff --git a/src/common/rt64_thread.cpp b/src/common/rt64_thread.cpp
+index c4b080b..834e46a 100644
+--- a/src/common/rt64_thread.cpp
++++ b/src/common/rt64_thread.cpp
+@@ -47,6 +47,9 @@ namespace RT64 {
+         pthread_setname_np(pthread_self(), str.c_str());
+ #   elif defined(__APPLE__)
+         pthread_setname_np(str.c_str());
++#   elif defined(__SWITCH__)
++        // Horizon exposes no process/thread naming syscall.
++        (void)str;
+ #   else
+         static_assert(false, "Unimplemented");
+ #   endif
+@@ -61,6 +64,10 @@ namespace RT64 {
+         // from -20 to 19 (lower being higher priority). However, by strict POSIX spec "nice" is meant to be per-process instead of
+         // per-thread. Therefore to avoid issues in case Linux is modified to match the spec in the future, this function does nothing.
+         (void)priority;
++#   elif defined(__SWITCH__)
++        // libnx worker threads keep their creation priority; core placement
++        // and priority mapping belong to a later performance pass.
++        (void)priority;
+ #   else
+         static_assert(false, "Unimplemented");
+ #   endif
+diff --git a/src/contrib/nativefiledialog-extended/CMakeLists.txt b/src/contrib/nativefiledialog-extended/CMakeLists.txt
+index 1635b6e..28d6894 100644
+--- a/src/contrib/nativefiledialog-extended/CMakeLists.txt
++++ b/src/contrib/nativefiledialog-extended/CMakeLists.txt
+@@ -13,6 +13,10 @@ option(NFD_INSTALL "Generate install target for nfd" ${nfd_ROOT_PROJECT})
+ set(nfd_PLATFORM Undefined)
+ if(WIN32)
+   set(nfd_PLATFORM PLATFORM_WIN32)
++elseif(SCARS_SWITCH)
++  # Horizon has no native file dialog. The project supplies a C stub that
++  # reports the gated feature for every dialog call.
++  set(nfd_PLATFORM PLATFORM_SWITCH)
+ elseif(IOS)
+   set(nfd_PLATFORM PLATFORM_IOS)
+ elseif(APPLE)
+diff --git a/src/contrib/nativefiledialog-extended/src/CMakeLists.txt b/src/contrib/nativefiledialog-extended/src/CMakeLists.txt
+index 31a2349..ce83620 100644
+--- a/src/contrib/nativefiledialog-extended/src/CMakeLists.txt
++++ b/src/contrib/nativefiledialog-extended/src/CMakeLists.txt
+@@ -63,6 +63,13 @@ if(nfd_PLATFORM STREQUAL PLATFORM_IOS)
+   list(APPEND SOURCE_FILES "${DKR_IOS_NFD_SOURCE}")
+ endif()
+ 
++if(nfd_PLATFORM STREQUAL PLATFORM_SWITCH)
++  if(NOT SCARS_SWITCH_NFD_SOURCE OR NOT EXISTS "${SCARS_SWITCH_NFD_SOURCE}")
++    message(FATAL_ERROR "Switch builds require SCARS_SWITCH_NFD_SOURCE, an existing stub source.")
++  endif()
++  list(APPEND SOURCE_FILES "${SCARS_SWITCH_NFD_SOURCE}")
++endif()
++
+ # Define the library
+ add_library(${TARGET_NAME} ${SOURCE_FILES})
+ 
+diff --git a/src/contrib/plume/plume_render_interface_types.h b/src/contrib/plume/plume_render_interface_types.h
+index 9dcfedf..6a138a1 100644
+--- a/src/contrib/plume/plume_render_interface_types.h
++++ b/src/contrib/plume/plume_render_interface_types.h
+@@ -33,10 +33,19 @@
+ #include <SDL_vulkan.h>
+ #endif
+ 
++#if defined(__SWITCH__)
++// libnx declares this tag at global scope; the VI window is a NWindow*.
++struct NWindow;
++#endif
++
+ namespace plume {
+ #if defined(_WIN64)
+     // Native HWND handle to the target window.
+     typedef HWND RenderWindow;
++#elif defined(__SWITCH__)
++    // Horizon VI window (nwindowGetDefault). nxvk presents through
++    // vkCreateViSurfaceNN; no SDL window manager is involved.
++    typedef ::NWindow* RenderWindow;
+ #elif defined(__ANDROID__)
+     typedef ANativeWindow* RenderWindow;
+ #elif defined(PLUME_SDL_VULKAN_ENABLED)
+diff --git a/src/contrib/plume/plume_vulkan.cpp b/src/contrib/plume/plume_vulkan.cpp
+index f1dd503..2c219c9 100644
+--- a/src/contrib/plume/plume_vulkan.cpp
++++ b/src/contrib/plume/plume_vulkan.cpp
+@@ -10,6 +10,14 @@
+ 
+ #include "plume_vulkan.h"
+ 
++#if defined(__SWITCH__)
++// libnx: nwindowGetDimensions / nwindowGetDefault for the VI surface.
++#include <switch.h>
++// volk defines VK_NO_PROTOTYPES, so vk_icd.h hides its prototypes; nxvk
++// exports this entry point.
++extern "C" VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vk_icdGetInstanceProcAddr(VkInstance instance, const char* pName);
++#endif
++
+ #include <algorithm>
+ #include <cmath>
+ #include <climits>
+@@ -50,6 +58,8 @@ namespace plume {
+ #   endif
+ #   if defined(_WIN64)
+         VK_KHR_WIN32_SURFACE_EXTENSION_NAME,
++#   elif defined(__SWITCH__)
++        VK_NN_VI_SURFACE_EXTENSION_NAME,
+ #   elif defined(__ANDROID__)
+         VK_KHR_ANDROID_SURFACE_EXTENSION_NAME,
+ #   elif defined(__linux__)
+@@ -2095,6 +2105,18 @@ namespace plume {
+             fprintf(stderr, "vkCreateWin32SurfaceKHR failed with error code 0x%X.\n", res);
+             return;
+         }
++#   elif defined(__SWITCH__)
++        assert(desc.renderWindow != nullptr);
++        VkViSurfaceCreateInfoNN surfaceCreateInfo = {};
++        surfaceCreateInfo.sType = VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN;
++        surfaceCreateInfo.window = desc.renderWindow;
++
++        VulkanInterface *renderInterface = commandQueue->device->renderInterface;
++        res = vkCreateViSurfaceNN(renderInterface->instance, &surfaceCreateInfo, nullptr, &surface);
++        if (res != VK_SUCCESS) {
++            fprintf(stderr, "vkCreateViSurfaceNN failed with error code 0x%X.\n", res);
++            return;
++        }
+ #   elif defined(PLUME_SDL_VULKAN_ENABLED)
+         VulkanInterface *renderInterface = commandQueue->device->renderInterface;
+         SDL_bool sdlRes = SDL_Vulkan_CreateSurface(desc.renderWindow, renderInterface->instance, &surface);
+@@ -2169,16 +2191,23 @@ namespace plume {
+         else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+             pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+         }
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) {
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
++        }
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) {
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
++        }
+         else {
+             fprintf(stderr, "No known supported alpha compositing mode\n");
+             return;
+         }
+ 
+-        // Make sure maxImageCount is never below minImageCount, as it's allowed to be zero.
+-        surfaceCapabilities.maxImageCount = std::max(surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount);
++        // Vulkan defines a zero maximum as unbounded, not as the minimum.
++        const uint32_t maxSurfaceImageCount =
++            surfaceCapabilities.maxImageCount == 0 ? UINT32_MAX : surfaceCapabilities.maxImageCount;
+ 
+         // Clamp the requested buffer count between the bounds of the surface capabilities.
+-        this->desc.textureCount = std::clamp(desc.textureCount, surfaceCapabilities.minImageCount, surfaceCapabilities.maxImageCount);
++        this->desc.textureCount = std::clamp(desc.textureCount, surfaceCapabilities.minImageCount, maxSurfaceImageCount);
+ 
+         uint32_t surfaceFormatCount = 0;
+         vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &surfaceFormatCount, nullptr);
+@@ -2205,8 +2234,21 @@ namespace plume {
+         }
+ 
+         if (compatibleSurfaceFormats.empty()) {
+-            fprintf(stderr, "No compatible surface formats were found.\n");
+-            return;
++#if defined(__SWITCH__)
++            // The VI surface may expose a single implementation-defined
++            // format. Present RGBA8 and let RT64's final VI pipeline match it.
++            for (uint32_t i = 0; i < surfaceFormatCount; i++) {
++                if (surfaceFormats[i].format == VK_FORMAT_UNDEFINED) {
++                    compatibleSurfaceFormats.emplace_back(
++                        VkSurfaceFormatKHR{ VK_FORMAT_R8G8B8A8_UNORM, surfaceFormats[i].colorSpace });
++                    break;
++                }
++            }
++#endif
++            if (compatibleSurfaceFormats.empty()) {
++                fprintf(stderr, "No compatible surface formats were found.\n");
++                return;
++            }
+         }
+ 
+         // Pick the preferred color space, if not available, pick whatever first shows up on the list.
+@@ -2231,6 +2273,12 @@ namespace plume {
+         else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR) {
+             pickedAlphaFlag = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+         }
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) {
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
++        }
++        else if (surfaceCapabilities.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR) {
++            pickedAlphaFlag = VK_COMPOSITE_ALPHA_POST_MULTIPLIED_BIT_KHR;
++        }
+         else {
+             fprintf(stderr, "No supported alpha compositing mode was found.\n");
+             return;
+@@ -2303,6 +2351,10 @@ namespace plume {
+     void VulkanSwapChain::wait() {
+         assert(desc.enablePresentWait && "Present wait should've been explicitly enabled during swap chain creation before using the wait function.");
+ 
++#if defined(__SWITCH__)
++        // The VI WSI has no present signal; pacing stays on RT64's timer.
++        return;
++#endif
+         if (currentPresentId >= desc.maxFrameLatency) {
+             constexpr uint64_t waitTimeout = 100000000;
+             vkWaitForPresentKHR(commandQueue->device->vk, vk, currentPresentId - (desc.maxFrameLatency - 1), waitTimeout);
+@@ -2338,7 +2390,21 @@ namespace plume {
+         createInfo.imageExtent.width = width;
+         createInfo.imageExtent.height = height;
+         createInfo.imageArrayLayers = 1;
++#if defined(__SWITCH__)
++        // The VI surface only guarantees color attachment output. Mask the
++        // requested usage by what the platform reports instead of rejecting
++        // the swapchain on an optional bit.
++        const VkImageUsageFlags switchRequestedUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++                                                       VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++        createInfo.imageUsage = switchRequestedUsage & surfaceCapabilities.supportedUsageFlags;
++        if ((createInfo.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) == 0) {
++            fprintf(stderr, "The VI surface does not support color attachment usage (0x%X).\n",
++                    surfaceCapabilities.supportedUsageFlags);
++            return false;
++        }
++#else
+         createInfo.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
++#endif
+         createInfo.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+         createInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+         createInfo.compositeAlpha = pickedAlphaFlag;
+@@ -2465,6 +2531,12 @@ namespace plume {
+         dstHeight = rect.bottom - rect.top;
+ #   elif defined(PLUME_SDL_VULKAN_ENABLED)
+         SDL_GetWindowSizeInPixels(desc.renderWindow, (int *)(&dstWidth), (int *)(&dstHeight));
++#   elif defined(__SWITCH__)
++        int viWidth = 0;
++        int viHeight = 0;
++        nwindowGetDimensions(desc.renderWindow, (u32 *)&viWidth, (u32 *)&viHeight);
++        dstWidth = uint32_t(viWidth);
++        dstHeight = uint32_t(viHeight);
+ #   elif defined(__ANDROID__)
+         dstWidth = ANativeWindow_getWidth(desc.renderWindow);
+         dstHeight = ANativeWindow_getHeight(desc.renderWindow);
+@@ -4130,7 +4202,13 @@ namespace plume {
+         capabilities.scalarBlockLayout = scalarBlockLayoutSupported;
+         capabilities.bufferDeviceAddress = bufferDeviceAddressSupported;
+         capabilities.samplerMirrorClampToEdge = supportedOptionalExtensions.find(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME) != supportedOptionalExtensions.end();
++#if defined(__SWITCH__)
++        // NVK's VI WSI advertises present wait but does not signal the timeline
++        // for an nwindow present; RT64 would block before the second frame.
++        capabilities.presentWait = false;
++#else
+         capabilities.presentWait = presentWaitSupported;
++#endif
+         capabilities.displayTiming = supportedOptionalExtensions.find(VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME) != supportedOptionalExtensions.end();
+         capabilities.maxTextureSize = physicalDeviceProperties.limits.maxImageDimension2D;
+         capabilities.preferHDR = memoryHeapSize > (512 * 1024 * 1024);
+@@ -4464,11 +4542,22 @@ namespace plume {
+ #else
+     VulkanInterface::VulkanInterface() {
+ #endif
++#if defined(__SWITCH__)
++        // nxvk is a static ICD: Horizon has no system Vulkan loader. Load the
++        // dispatch table through the ICD's own exported entry point.
++        volkInitializeCustom(vk_icdGetInstanceProcAddr);
++        VkResult res = vkGetInstanceProcAddr != nullptr ? VK_SUCCESS : VK_ERROR_INITIALIZATION_FAILED;
++        if (res != VK_SUCCESS) {
++            fprintf(stderr, "volkInitializeCustom failed with error code 0x%X.\n", res);
++            return;
++        }
++#else
+         VkResult res = volkInitialize();
+         if (res != VK_SUCCESS) {
+             fprintf(stderr, "volkInitialize failed with error code 0x%X.\n", res);
+             return;
+         }
++#endif
+ 
+         appInfo.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+         appInfo.pApplicationName = "plume";
+diff --git a/src/gui/rt64_inspector.cpp b/src/gui/rt64_inspector.cpp
+index 1f28cde..7f6df45 100644
+--- a/src/gui/rt64_inspector.cpp
++++ b/src/gui/rt64_inspector.cpp
+@@ -241,6 +241,11 @@ namespace RT64 {
+         else {
+ #       ifdef _WIN32
+             ImGui_ImplWin32_NewFrame();
++#       elif defined(__SWITCH__)
++            // Horizon has no SDL window; the VI swapchain is the display.
++            ImGuiIO &io = ImGui::GetIO();
++            io.DisplaySize = ImVec2(float(swapChain->getWidth()), float(swapChain->getHeight()));
++            io.DisplayFramebufferScale = ImVec2(1.0f, 1.0f);
+ #       endif
+         }
+ 
+@@ -334,6 +339,12 @@ namespace RT64 {
+ #endif
+ 
+     bool Inspector::handleSdlEvent(SDL_Event *event) {
++        if (sdlWindow == nullptr) {
++            // No SDL backend was initialised for this window; controller input
++            // is owned by the runtime, not ImGui.
++            return false;
++        }
++
+         assert((sdlWindow != nullptr) && "SDL Events shouldn't be handled if SDL was not used.");
+ 
+         bool processed = ImGui_ImplSDL2_ProcessEvent(event);
+diff --git a/src/hle/rt64_application.cpp b/src/hle/rt64_application.cpp
+index 785de27..f7ec9ad 100644
+--- a/src/hle/rt64_application.cpp
++++ b/src/hle/rt64_application.cpp
+@@ -316,7 +316,13 @@ namespace RT64 {
+         // Create the swap chain with the texture count specified from the configuration.
+         RenderSwapChainDesc swapChainDesc;
+         swapChainDesc.renderWindow = appWindow->windowHandle;
++#if defined(__SWITCH__)
++        // Horizon VI presents RGBA8 through nxvk; the final VI pipeline below
++        // must use the same attachment format.
++        swapChainDesc.format = RenderFormat::R8G8B8A8_UNORM;
++#else
+         swapChainDesc.format = RenderFormat::B8G8R8A8_UNORM;
++#endif
+         swapChainDesc.textureCount = (userConfig.displayBuffering == UserConfiguration::DisplayBuffering::Triple) ? 3 : 2;
+ 
+         // Enable present wait if supported by the device. We specify a max latency of 1 as we use it to wait right before the next
+diff --git a/src/imgui/imgui_impl_sdl2_custom.cpp b/src/imgui/imgui_impl_sdl2_custom.cpp
+index 3e97fea..3a1522b 100644
+--- a/src/imgui/imgui_impl_sdl2_custom.cpp
++++ b/src/imgui/imgui_impl_sdl2_custom.cpp
+@@ -596,9 +596,15 @@ void ImGui_ImplSDL2_NewFrame()
+     if (bd->Renderer != nullptr)
+         SDL_GetRendererOutputSize(bd->Renderer, &display_w, &display_h);
+     else if (!(SDL_GetWindowFlags(bd->Window) & SDL_WINDOW_OPENGL))
++#if defined(__SWITCH__)
++        // devkitPro's switch SDL2 is 2.0.14 and predates
++        // SDL_GetWindowSizeInPixels; the console has no Retina semantics.
++        SDL_GetWindowSize(bd->Window, &display_w, &display_h);
++#else
+         // The GL drawable size of a Metal or Vulkan window falls back to its
+         // size in points on UIKit, which would draw a Retina overlay at 1x.
+         SDL_GetWindowSizeInPixels(bd->Window, &display_w, &display_h);
++#endif
+     else
+         SDL_GL_GetDrawableSize(bd->Window, &display_w, &display_h);
+     io.DisplaySize = ImVec2((float)w, (float)h);
+diff --git a/src/render/rt64_shader_library.cpp b/src/render/rt64_shader_library.cpp
+index a370263..130a865 100644
+--- a/src/render/rt64_shader_library.cpp
++++ b/src/render/rt64_shader_library.cpp
+@@ -642,7 +642,12 @@ namespace RT64 {
+             RenderGraphicsPipelineDesc pipelineDesc;
+             pipelineDesc.vertexShader = fullScreenVertexShader.get();
+             pipelineDesc.pixelShader = regularShader.get();
++#if defined(__SWITCH__)
++            // Must match Application's Switch swapchain for all VI filters.
++            pipelineDesc.renderTargetFormat[0] = RenderFormat::R8G8B8A8_UNORM;
++#else
+             pipelineDesc.renderTargetFormat[0] = RenderFormat::B8G8R8A8_UNORM; // TODO: Use whatever format the swap chain was created with.
++#endif
+             pipelineDesc.renderTargetBlend[0] = RenderBlendDesc::Copy();
+             pipelineDesc.renderTargetCount = 1;
+             pipelineDesc.pipelineLayout = videoInterfaceNearest.pipelineLayout.get();
+diff --git a/src/tools/file_to_c/CMakeLists.txt b/src/tools/file_to_c/CMakeLists.txt
+index 7fe617e..4305aad 100644
+--- a/src/tools/file_to_c/CMakeLists.txt
++++ b/src/tools/file_to_c/CMakeLists.txt
+@@ -1,10 +1,10 @@
+-if (IOS)
+-    if (NOT DKR_HOST_FILE_TO_C OR NOT EXISTS "${DKR_HOST_FILE_TO_C}")
+-        message(FATAL_ERROR "iOS builds require DKR_HOST_FILE_TO_C, an existing host file_to_c executable.")
++if (IOS OR SCARS_SWITCH)
++    if (NOT SCARS_HOST_FILE_TO_C OR NOT EXISTS "${SCARS_HOST_FILE_TO_C}")
++        message(FATAL_ERROR "Cross-compiled renderer builds require SCARS_HOST_FILE_TO_C, an existing host file_to_c executable.")
+     endif()
+     add_executable(file_to_c IMPORTED GLOBAL)
+     set_target_properties(file_to_c PROPERTIES
+-        IMPORTED_LOCATION "${DKR_HOST_FILE_TO_C}"
++        IMPORTED_LOCATION "${SCARS_HOST_FILE_TO_C}"
+     )
+     return()
+ endif()

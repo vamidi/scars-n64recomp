@@ -3279,3 +3279,164 @@ the recompiler.
 The Controller Pak chain (session 7), scheduler stall (session 8), rumble
 `PFS_ERR_DEVICE` (session 10), session-5 HLE tuning as sample-accurate
 (session 12), or the AI interrupt as a VI event.
+
+---
+
+## Session 21 - 2026-11-29 - Nintendo Switch target builds and boots under Eden
+
+### Result
+
+- `cmake --preset switch && cmake --build --preset switch` produces
+  `build/switch/scars.nro` (21.1 MB; the exact size varies with the git-describe version string) on Windows, natively: no WSL/Linux
+  host is needed for RT64's shaders any more.
+- The NRO boots under Eden v0.2.1 to the game loop: ROM accepted, guest
+  threads 1/3/4 running, recompiled graphics and audio tasks, VI cycling
+  framebuffers, 22050 Hz AI audio. This is the **headless (trace renderer)**
+  path; NXVK cannot run on Eden.
+- Console/RT64 validation is still open (no console was used in this session).
+
+### What changed
+
+Build system:
+
+- The NRO packaging command moved from the root `CMakeLists.txt` into
+  `src/runtime/CMakeLists.txt`; `add_custom_command(TARGET scars)` must live in
+  the directory that creates the target. The `elf2nro` arguments are unquoted:
+  `--nacp=${...}` / `--icon=${...}` (CMake's `VERBATIM` quotes them; embedded
+  quotes made elf2nro fail with "Failed to open input icon!").
+- Switch SDL2 resolved with `find_package(SDL2 REQUIRED MODULE)`; devkitPro's
+  toolchain prefers config packages and its switch SDL2 config hard-codes
+  `/opt/devkitpro`.
+- Host tools: `cmake/SwitchPlatform.cmake` builds `file_to_c` with the host
+  generator into `build/switch/switch-host-tools` and RT64 imports it;
+  `cmake/switch/HostShaders.cmake` selects the host DXC for RT64/plume.
+- RT64 window/backend: `RT64_SDL_WINDOW_VULKAN` is off on Switch. A project TU
+  (`src/runtime/switch/switch_rt64_window.cpp`) replaces
+  `rt64_application_window.cpp` and presents into `nwindowGetDefault()`.
+- `cmake/ScarsRt64.cmake` patches the RT64 target after `add_subdirectory`:
+  plume sees `VK_USE_PLATFORM_VI_NN`, links `nxvk::nxvk`, and the window TU
+  replaces the desktop one.
+- `cmake/ScarsGeneratedPayload.cmake` repeats `ultramodern librecomp
+  scars_generated` for GNU ld (strict archive order); `SCARS_GENERATED_OPTFLAGS`
+  keeps implicit `_recomp` declarations a warning under GCC 14+.
+- n64recomp: the host executables and `LiveRecompTest` are not cross-built for
+  Switch; `LiveRecomp` still builds because librecomp links it.
+
+Runtime:
+
+- `src/runtime/switch/` adds the applet/VI glue, the platform compat shim
+  (`mmap`/`mprotect`, `timegm`, `dlfcn`, POSIX gaps, EGL stubs), the NFD stub,
+  and the RT64 VI window.
+- `guest_mmio.cpp` maps the guest MMIO windows on Switch too (the allocation is
+  already read/write), and preloads the KSEG1 ROM alias.
+- Fixed profile `sdmc:/switch/scars`; the ROM is looked up there and in
+  `data/`.
+- Input: libnx pad API; SDL is initialised with audio+events only, because its
+  Switch joystick driver is tied to the video subsystem and crashed in
+  `padUpdate` (null HID state). A deterministic script can be supplied in
+  `sdmc:/switch/scars/input-script.txt` (same syntax as `SCARS_INPUT_SCRIPT`).
+- Audio: on Switch the device is opened lazily at the game's real rate. Opening
+  the dummy 48000 Hz and then closing/reopening at 22050 stalled the console
+  audio driver under Eden.
+- Null renderer: `SCARS_RENDERER_NULL` or `sdmc:/switch/scars/headless.txt`
+  selects the trace renderer. It is the only renderer Eden can run.
+
+Runtime fork (`thirdparty/N64ModernRuntime`, commit `8084d6e`):
+
+- `addresses.hpp`: 800 MiB allocation window on Switch. The game reads AI_LEN
+  inline (`0xA4500004` -> RDRAM offset `0x24500000`) and the KSEG1 cart alias
+  (`0xB0000000` -> `0x30000000`), so the mapping must cover those windows even
+  though the emulated console has 4 MiB. 64 MiB (the reference port's choice)
+  aliases the windows and corrupts the AI model.
+- `mods.cpp`: no dynamic loader on Horizon; data-only mods still load.
+- `lightweightsemaphore.h`: `__SWITCH__` is a POSIX platform.
+- `error_handling.cpp`: `_Exit` instead of `std::quick_exit`.
+- `threads.cpp`: no-op thread name/priority.
+- `timer.cpp`: **do not call `pthread_detach` on Switch**. It blocks under Eden
+  while the timer thread is already running; the thread is left joinable for
+  the process lifetime. This was the difference between "stuck after gfx
+  thread initialised" and a full boot.
+
+RT64: `patches/rt64/switch-rt64.patch` (applied by
+`tools/prepare_switch_rt64.ps1`, marker `thirdparty/rt64/.scars-switch`).
+It covers RT64's SDL2 module lookup, `file_to_c` import, thread API, RGBA8 VI
+swapchain and VI pipeline, ImGui display size/null window guard, the nfd stub
+platform, and plume's VI surface / `volkInitializeCustom` / surface capability
+handling.
+
+### Eden findings (traps)
+
+1. **`[Debugging] use_gdbstub=true` pauses every launch at the entry point.**
+   The UI stays on "Launching...", no constructors run, and no guest log
+   appears. Set it to `false`. Connecting GDB and `continue` also releases it.
+2. `eden-cli.exe` on this install prints nothing (even `-v`/`-h`) and its
+   frontend stalls; `eden.exe -g <nro>` works.
+3. NXVK cannot run under Eden (it drives the real Tegra GPU via Horizon
+   ioctls). The RT64 path therefore stalls at `CreateVulkanInterface` under
+   Eden; use the null renderer there.
+4. The `-Wl,--wrap=pthread_create` class of experiments still crash before
+   `main`; do not revisit.
+
+### Verified evidence
+
+- Configure/build on Windows, exit 0: `build/switch/scars.nro` 21,141,701 B from a clean build.
+- Eden v0.2.1, `scars.nro` + `scars.z64` + `headless.txt` on the emulated SD
+  card. `scars-log.txt` shows:
+
+```text
+[scars] validating ROM 'sdmc:/switch/scars/scars.z64' (XXH3-64 0x4C035BA764A51971)
+[scars] renderer: headless trace (no GPU)
+[scars] osTvType = 0 (PAL Europe release)
+[scars] mapped SP/DP/MI/VI/AI/PI/SI registers ... offset 0x24000000
+[scars] cart ROM alias preloaded with 1048576 bytes
+[scars] guest thread start: id=1 ... id=3 ... id=4 ...
+[scars] guest AI sample rate = 22050 Hz
+[scars] display list #1: type=1 ucode=0x8026F5C0 ...
+[scars] status: vis=960 gfx=756 rsp=207 audio=207 ai_len=4032 ai_done=205 fb_avg=42
+```
+
+- With `input-script.txt` = `1200-1900/60:S:10,2400-60000/60:A:50`, the Start
+  pulse at VI 1200 produced a new RSP task; A pulses are logged. The full race
+  sequence was not confirmed under Eden (audio task counters stop after the
+  transition; see open items).
+
+### Commands
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools/prepare_switch_rt64.ps1
+cmake --preset switch
+cmake --build --preset switch
+
+# Eden (GUI; the CLI frontend is broken on this install)
+$dest = "$env:APPDATA\Eden\sdmc\switch\scars"
+Copy-Item build\switch\scars.nro $dest -Force
+Copy-Item data\scars.z64 $dest -Force
+Set-Content "$dest\headless.txt" "1"
+# qt-config.ini: [Debugging] use_gdbstub=false
+& "C:\Program Files\Eden\eden.exe" -g "$dest\scars.nro"
+```
+
+### Open items
+
+- Console run: RT64/NXVK first frame, dock/undock swapchain rebuild, pad
+  mapping, audio output.
+- Audio after menu transitions under Eden: RSP/AI counters stop; needs a
+  console run to separate emulator timing from a defect.
+- Sparse RDRAM window instead of committing 800 MiB.
+- Frame pacing (60 Hz VI vs 50 Hz PAL game) is still the Phase 5 item.
+- `tools/prepare_switch_rt64.ps1` is generated against the RT64 tree the PC
+  build uses (commit `6f1c2d9` + the reference port's changes); a pristine
+  upstream RT64 checkout needs re-basing the patch.
+
+### Commits
+
+- `thirdparty/N64ModernRuntime` `8084d6e` Switch address space, thread API,
+  semaphores, timer detach.
+- `thirdparty/n64recomp` `6e25f7f` do not cross-build host tools for Switch.
+- Superproject 53af511: build-system/platform/port changes, patch +
+  preparation script, docs.
+
+### Do not re-open
+
+The session 20 audio verdict. The Switch port does not change the PC audio
+route: the recompiled `aspMain` remains the default.

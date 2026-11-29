@@ -108,8 +108,14 @@ elseif(MSVC)
     set(SCARS_GENERATED_OPTFLAGS "/O2" CACHE STRING
         "Space-separated flags for the generated corpus.")
 else()
-    set(SCARS_GENERATED_OPTFLAGS "-O2 -g0 -fno-strict-aliasing -fwrapv" CACHE STRING
-        "Space-separated flags for the generated corpus.")
+    # GCC 14 promotes implicit function declarations to an error. The generated
+    # corpus calls the `_recomp` replacements the project provides
+    # (ultra_stubs_scars.cpp, guest_pfs/pak) without generated prototypes; the
+    # calls are ABI-correct (uint8_t*, recomp_context*). Keep it a warning until
+    # N64Recomp emits declarations for replacement functions.
+    set(SCARS_GENERATED_OPTFLAGS
+        "-O2 -g0 -fno-strict-aliasing -fwrapv -Wno-error=implicit-function-declaration"
+        CACHE STRING "Space-separated flags for the generated corpus.")
 endif()
 
 if(SCARS_BUILD_RECOMPILER)
@@ -138,22 +144,9 @@ if(WIN32)
     target_link_libraries(minidbg PRIVATE dbghelp psapi)
 endif()
 
-# Nintendo Switch package: build the .nro next to the executable.
-if(SCARS_SWITCH AND TARGET scars)
-    set(SCARS_NACP_TEXT "${CMAKE_BINARY_DIR}/scars.nacp.txt")
-    set(SCARS_NACP_FILE "${CMAKE_BINARY_DIR}/scars.nacp")
-    set(SCARS_NRO_FILE "${CMAKE_BINARY_DIR}/scars.nro")
-    configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/switch/app.nacp.template"
-                   "${SCARS_NACP_TEXT}" @ONLY)
-    add_custom_command(TARGET scars POST_BUILD
-        COMMAND "${NX_NACPTOOL_EXE}" --create
-                "${SCARS_SWITCH_NRO_TITLE}" "${SCARS_SWITCH_NRO_AUTHOR}" "${SCARS_VERSION}"
-                "${SCARS_NACP_FILE}" --titleid=${SCARS_SWITCH_NRO_TITLEID}
-        COMMAND "${NX_ELF2NRO_EXE}" "$<TARGET_FILE:scars>" "${SCARS_NRO_FILE}"
-                --nacp="${SCARS_NACP_FILE}" --icon="${NX_DEFAULT_ICON}"
-        COMMENT "Packaging scars.nro (nacptool + elf2nro)"
-        VERBATIM)
-endif()
+# The Nintendo Switch .nro packaging step lives in src/runtime/CMakeLists.txt,
+# next to the `scars` target: add_custom_command(TARGET ...) must be called in
+# the same directory that creates the target.
 
 # Recompile the RSP microcode from a tracked config (audio ucode today). Needs
 # the ROM, like `recompile` does; the output is gitignored build output.

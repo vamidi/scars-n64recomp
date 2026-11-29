@@ -13,6 +13,22 @@ add_executable(scars
     trace_backend.cpp
     ultra_stubs_scars.cpp)
 
+if(SCARS_SWITCH)
+    # Horizon-specific platform pieces. switch_compat.c fills the devkitA64
+    # newlib gaps (mmap/mprotect, timegm, entropy, ...); the include directory
+    # must precede the sysroot so newlib's missing <dlfcn.h>/<sys/mman.h> are
+    # satisfied.
+    target_sources(scars PRIVATE
+        switch/switch_platform.cpp
+        switch/switch_rt64_window.cpp
+        switch/switch_compat.c
+        switch/switch_egl_stubs.c)
+    target_include_directories(scars BEFORE PRIVATE switch/include)
+    target_compile_definitions(scars PRIVATE
+        SCARS_SWITCH=1
+        SCARS_SWITCH_NFD_STUB=1)
+endif()
+
 target_compile_definitions(scars PRIVATE
     SCARS_VERSION="${SCARS_VERSION}"
     # RT64's hlsl++ breaks if Windows.h's min/max macros are visible.
@@ -125,3 +141,22 @@ if(SCARS_LINK_GENERATED)
     # scars_overlays.cpp includes the generated recomp_overlays.inl.
     target_include_directories(scars PRIVATE "${SCARS_GENERATED_DIR}")
 endif()
+
+# Nintendo Switch package: build the .nro next to the executable. This has to
+# live in the directory that creates the `scars` target.
+if(SCARS_SWITCH)
+    set(SCARS_NACP_TEXT "${CMAKE_BINARY_DIR}/scars.nacp.txt")
+    set(SCARS_NACP_FILE "${CMAKE_BINARY_DIR}/scars.nacp")
+    set(SCARS_NRO_FILE "${CMAKE_BINARY_DIR}/scars.nro")
+    configure_file("${CMAKE_SOURCE_DIR}/cmake/switch/app.nacp.template"
+                   "${SCARS_NACP_TEXT}" @ONLY)
+    add_custom_command(TARGET scars POST_BUILD
+        COMMAND "${NX_NACPTOOL_EXE}" --create
+                "${SCARS_SWITCH_NRO_TITLE}" "${SCARS_SWITCH_NRO_AUTHOR}" "${SCARS_VERSION}"
+                "${SCARS_NACP_FILE}" --titleid=${SCARS_SWITCH_NRO_TITLEID}
+        COMMAND "${NX_ELF2NRO_EXE}" "$<TARGET_FILE:scars>" "${SCARS_NRO_FILE}"
+                --nacp=${SCARS_NACP_FILE} --icon=${NX_DEFAULT_ICON}
+        COMMENT "Packaging scars.nro (nacptool + elf2nro)"
+        VERBATIM)
+endif()
+

@@ -54,6 +54,7 @@ std::mutex g_lock;
 SDL_AudioDeviceID g_device = 0;
 SDL_AudioSpec g_have{};
 uint32_t g_rate = 0;          // rate the device is open at (0 = closed)
+uint32_t g_requested_rate = 22050; // game rate to open lazily on Switch
 bool g_started = false;       // unpaused once the cushion is primed
 bool g_open_failed = false;
 
@@ -133,6 +134,7 @@ bool open_locked(uint32_t hz) {
     if (g_open_failed) {
         return false;
     }
+    logf("audio: opening device at %u Hz", hz);
 
     SDL_AudioSpec want{};
     want.freq = static_cast<int>(hz);
@@ -143,6 +145,7 @@ bool open_locked(uint32_t hz) {
     want.userdata = nullptr;
 
     g_device = SDL_OpenAudioDevice(nullptr, 0, &want, &g_have, 0);
+    logf("audio: SDL_OpenAudioDevice(%u Hz) -> device %u", hz, static_cast<unsigned>(g_device));
     if (g_device == 0) {
         g_open_failed = true;
         logf("audio: SDL_OpenAudioDevice failed at %u Hz (%s) - running silent", hz, SDL_GetError());
@@ -206,8 +209,15 @@ void audio_out_set_rate(uint32_t hz) {
         return;
     }
 #ifdef SCARS_RENDERER_SDL_RT64
+#ifdef __SWITCH__
+    // The runtime sets a dummy 48000 Hz before the game reports its own rate.
+    // Opening here and reopening/closing on the real rate stalls the console
+    // audio driver under Eden, so record the rate and open on the first buffer.
+    g_requested_rate = hz;
+#else
     std::lock_guard lock{g_lock};
     open_locked(hz);
+#endif
 #else
     (void) hz;
 #endif
@@ -220,7 +230,7 @@ size_t audio_out_queue(const int16_t* samples, size_t sample_count) {
     const size_t frames = sample_count / 2;
 #ifdef SCARS_RENDERER_SDL_RT64
     std::lock_guard lock{g_lock};
-    if (!open_locked(g_rate != 0 ? g_rate : 22050)) {
+    if (!open_locked(g_rate != 0 ? g_rate : g_requested_rate)) {
         // The game must keep running with no device; report the frames as
         // accepted so the AI model keeps advancing.
         return frames;

@@ -38,6 +38,10 @@
 #include "sdl_frontend.h"
 #endif
 
+#ifdef __SWITCH__
+#include "switch/switch_platform.h"
+#endif
+
 #ifndef SCARS_VERSION
 #define SCARS_VERSION "unknown"
 #endif
@@ -48,6 +52,12 @@ namespace {
 // data/ and writes its log next to itself instead of in whatever the shell
 // happened to set as the working directory.
 std::filesystem::path executable_directory(char* argv0) {
+#ifdef __SWITCH__
+    // Horizon launches the .nro from the SD card; argv[0] is not a host path.
+    // The profile is fixed so the same build works from sdmc:/switch/scars/.
+    (void)argv0;
+    return std::filesystem::path("sdmc:/switch/scars");
+#else
     std::error_code ec;
     if (argv0 != nullptr && argv0[0] != '\0') {
         const std::filesystem::path absolute = std::filesystem::absolute(argv0, ec);
@@ -56,6 +66,7 @@ std::filesystem::path executable_directory(char* argv0) {
         }
     }
     return std::filesystem::current_path(ec);
+#endif
 }
 
 std::filesystem::path user_directory(const std::filesystem::path& exe_dir) {
@@ -83,6 +94,12 @@ std::vector<std::filesystem::path> rom_candidates(int argc, char** argv,
     std::error_code ec;
     const std::filesystem::path cwd = std::filesystem::current_path(ec);
     candidates.emplace_back(cwd / scars::kDefaultRomPath);
+
+#ifdef __SWITCH__
+    // Fixed profile on the SD card; try the ROM beside the .nro and in data/.
+    candidates.emplace_back("sdmc:/switch/scars/scars.z64");
+    candidates.emplace_back("sdmc:/switch/scars/data/scars.z64");
+#endif
 
     std::filesystem::path dir = exe_dir;
     for (int depth = 0; depth < 5; ++depth) {
@@ -120,6 +137,12 @@ const char* rom_error_text(recomp::RomValidationError error) {
 
 int main(int argc, char** argv) {
     scars::install_crash_handler();
+
+#ifdef __SWITCH__
+    // Create sdmc:/switch/scars and size the VI window before the log file and
+    // the SDL/RT64 path are opened.
+    scars::switch_platform::initialise();
+#endif
 
     const std::filesystem::path exe_dir = executable_directory(argc > 0 ? argv[0] : nullptr);
     // Mirror the log next to the exe so a run that fails before it can be read
@@ -191,15 +214,38 @@ int main(int argc, char** argv) {
         scars::logf("SDL could not start; falling back to the headless trace renderer");
     }
 
-    config.renderer_callbacks = ultramodern::renderer::callbacks_t{
-        .create_render_context = &scars::create_rt64_renderer,
-    };
+    // A null-renderer run exercises the game logic, audio and input without a
+    // GPU. It is how the Switch target is smoke-tested under Eden, whose GPU is
+    // HLE and cannot drive NXVK (the console's Vulkan driver). On hardware,
+    // leave it off so RT64 presents through the VI window.
+    bool headless = std::getenv("SCARS_RENDERER_NULL") != nullptr;
+#ifdef __SWITCH__
+    if (!headless) {
+        std::error_code headless_ec;
+        headless = std::filesystem::exists("sdmc:/switch/scars/headless.txt", headless_ec);
+    }
+#endif
 
-    config.gfx_callbacks = ultramodern::gfx_callbacks_t{
-        .create_gfx = nullptr,
-        .create_window = &scars::sdl_create_window,
-        .update_gfx = &scars::sdl_pump_events,
-    };
+    if (headless) {
+        scars::logf("renderer: headless trace (no GPU)");
+        config.renderer_callbacks = ultramodern::renderer::callbacks_t{
+            .create_render_context = &scars::create_trace_render_context,
+        };
+        config.gfx_callbacks = ultramodern::gfx_callbacks_t{
+            .create_gfx = nullptr,
+            .create_window = &scars::create_no_window,
+            .update_gfx = &scars::sdl_pump_events,
+        };
+    } else {
+        config.renderer_callbacks = ultramodern::renderer::callbacks_t{
+            .create_render_context = &scars::create_rt64_renderer,
+        };
+        config.gfx_callbacks = ultramodern::gfx_callbacks_t{
+            .create_gfx = nullptr,
+            .create_window = &scars::sdl_create_window,
+            .update_gfx = &scars::sdl_pump_events,
+        };
+    }
 #else
     config.renderer_callbacks = ultramodern::renderer::callbacks_t{
         .create_render_context = &scars::create_trace_render_context,
@@ -248,6 +294,7 @@ int main(int argc, char** argv) {
     };
 
     recomp::start_game(game.game_id, "");
+    scars::logf("starting recomp: allocating guest memory");
     recomp::start(config);
 #else
     (void) argc;

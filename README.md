@@ -1,9 +1,9 @@
 # scars-n64recomp
 
 Static recompilation of **S.C.A.R.S** (Nintendo 64) to native PC, with a
-Nintendo Switch target in progress. Same layout as the Tales of Legendia PS2
-recomp: engine checkouts live under `thirdparty/`, the game/runtime code lives
-under `src/`, and CMake drives both.
+Nintendo Switch target that builds and boots. Same layout as the Tales of
+Legendia PS2 recomp: engine checkouts live under `thirdparty/`, the game/runtime
+code lives under `src/`, and CMake drives both.
 
 > No game code, ROM, or generated output is tracked or distributed. You supply
 > your own lawfully obtained ROM and the ELF/symbols produced locally from it.
@@ -34,6 +34,12 @@ Latest validated race run (75 s, deterministic `START`/`A` script):
 
 The authentic ucode mix is near-mono for this game state. The HLE's wider
 stereo is synthetic, not the hardware mix.
+
+On **Switch** the same corpus builds into `build/switch/scars.nro` and boots
+under Eden v0.2.1 (headless trace renderer: ROM, guest threads, graphics and
+audio tasks, VI pacing, 22050 Hz AI audio). The RT64/NXVK path and all
+console-only behaviour are still pending hardware validation; see
+[`docs/SWITCH.md`](docs/SWITCH.md).
 
 ## Audio backends
 
@@ -130,10 +136,18 @@ cmake --build --preset linux-x86_64-release
 See [`docs/SWITCH.md`](docs/SWITCH.md). The short version:
 
 ```sh
+# once, after fetching RT64
+powershell -ExecutionPolicy Bypass -File tools/prepare_switch_rt64.ps1
+
 cmake --preset switch
 cmake --build --preset switch
 # -> build/switch/scars.nro
 ```
+
+The build runs on Windows (host DXC); WSL is not required. Put
+`scars.nro` and `scars.z64` in `sdmc:/switch/scars/`. Under Eden create
+`sdmc:/switch/scars/headless.txt` (NXVK cannot run on an emulated GPU) and
+disable Eden's GDB stub (`[Debugging] use_gdbstub=false`).
 
 ## Running
 
@@ -216,25 +230,19 @@ N64Recomp checkout, which would clash with `thirdparty/n64recomp`. Instead,
 from your fork. Updating N64ModernRuntime only needs a re-run of CMake; new
 librecomp sources are picked up by the glob.
 
-## Next: Nintendo Switch port
+## Next: Nintendo Switch validation
 
-The PC build is the reference implementation; the Switch target is the next
-work item.
+The Switch target now builds and boots to the game loop under Eden (headless).
+What remains is hardware work:
 
-- **Reference port:** [`D:\Personal\C++\dkr-n64recomp`](../dkr-n64recomp) is a
-  working Diddy Kong Racing N64 recomp with a Switch target. Use it for the
-  build layout, the devkitPro/NXVK wiring, the SDL2/RT64 backend, the RSP/audio
-  task integration, and the NRO packaging. It recompiles the real `aspMain`
-  (it is not an HLE game), which is the same audio route this project now uses.
-- **Testing:** use **Eden** and the **Eden CLI** to run the NRO on PC before
-  console testing. Eden is a Yuzu-family Switch emulator; its CLI can launch
-  the built NRO directly.
-- **Skill:** the **`switch-homebrew`** skill is available to help with
-  devkitPro/libnx/audio/graphics details for the port.
+- run the RT64/NXVK build on a console: first frame, dock/undock swapchain
+  rebuild, pad mapping, audio output;
+- replace the 800 MiB RDRAM window with a sparse mapping (the guest MMIO
+  windows force a large address range);
+- confirm the audio task chain across menu transitions and races.
 
-See [`docs/SWITCH.md`](docs/SWITCH.md) for the current Switch build notes
-(devkitA64, libnx, `switch-sdl2`, NXVK, and the Linux/WSL shader-compiler
-requirement for RT64).
+`D:\Personal\C++\dkr-n64recomp` remains the reference for the devkitPro/NXVK
+wiring, the RT64 VI window and NRO packaging.
 
 ## Legal
 

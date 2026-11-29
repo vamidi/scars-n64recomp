@@ -7,10 +7,16 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 
 #include <SDL.h>
+
+#ifdef __SWITCH__
+#include <switch.h>
+#include "switch/switch_platform.h"
+#endif
 
 extern "C" uint64_t scars_vi_count();
 
@@ -27,6 +33,11 @@ namespace {
 SDL_Window* g_window = nullptr;
 SDL_GameController* g_controllers[4] = {nullptr, nullptr, nullptr, nullptr};
 bool g_keyboard_claimed = false;
+
+#ifdef __SWITCH__
+PadState g_pad{};
+bool g_pad_ready = false;
+#endif
 
 // N64 button bits, as osContPad uses them.
 constexpr uint16_t kA = 0x8000;
@@ -120,10 +131,32 @@ void load_input_script() {
     }
     g_input_script_loaded = true;
     const char* env = std::getenv("SCARS_INPUT_SCRIPT");
-    if (env == nullptr || env[0] == '\0') {
+    std::string script_text;
+    if (env != nullptr && env[0] != '\0') {
+        script_text = env;
+    }
+#ifdef __SWITCH__
+    else {
+        // Deterministic runs on the console/emulator cannot set environment
+        // variables from the launcher; read the same script syntax from a file.
+        std::ifstream script_file("sdmc:/switch/scars/input-script.txt");
+        if (script_file) {
+            std::string line;
+            while (std::getline(script_file, line)) {
+                if (!line.empty() && line[0] != '#') {
+                    if (!script_text.empty()) {
+                        script_text += ',';
+                    }
+                    script_text += line;
+                }
+            }
+        }
+    }
+#endif
+    if (script_text.empty()) {
         return;
     }
-    std::string rest = env;
+    std::string rest = script_text;
     while (!rest.empty()) {
         const size_t comma = rest.find(',');
         const std::string entry = rest.substr(0, comma);
@@ -218,6 +251,11 @@ void open_controller(int index) {
 }
 
 void open_available_controllers() {
+#ifdef __SWITCH__
+    // libnx's pad API owns controller input; SDL's Switch joystick driver is
+    // tied to its video subsystem, which this target does not initialise.
+    return;
+#endif
     for (int i = 0; i < 4; i++) {
         open_controller(i);
     }
@@ -226,10 +264,21 @@ void open_available_controllers() {
 } // namespace
 
 bool sdl_init() {
+#ifdef __SWITCH__
+    if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
+        logf("SDL_Init failed: %s", SDL_GetError());
+        return false;
+    }
+    // libnx pad API: always available, unlike SDL's controller mapping.
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    padInitializeDefault(&g_pad);
+    g_pad_ready = true;
+#else
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         logf("SDL_Init failed: %s", SDL_GetError());
         return false;
     }
+#endif
 
     // Allow the process to keep running when the window is closed; the game
     // quits through ultramodern, not by terminating on SDL_QUIT alone.
@@ -255,6 +304,11 @@ void sdl_shutdown() {
 
 ultramodern::renderer::WindowHandle sdl_create_window(void* gfx_data) {
     (void) gfx_data;
+#ifdef __SWITCH__
+    // ultramodern only needs a non-null handle to select the "window provided"
+    // path; the RT64 window TU ignores it and presents into nwindowGetDefault.
+    return reinterpret_cast<SDL_Window*>(static_cast<uintptr_t>(1));
+#endif
     if (g_window == nullptr) {
         // 4:3 at 3x the N64's 320x240; RT64 scales the VI image to fit.
         constexpr int width = 960;
@@ -287,6 +341,9 @@ ultramodern::renderer::WindowHandle sdl_create_window(void* gfx_data) {
 
 void sdl_pump_events(void* gfx_data) {
     (void) gfx_data;
+#ifdef __SWITCH__
+    switch_platform::refresh();
+#endif
     SDL_Event event;
     while (SDL_PollEvent(&event) != 0) {
         switch (event.type) {
@@ -332,6 +389,48 @@ bool sdl_input_poll(int controller, uint16_t* buttons, float* x, float* y) {
     *buttons = 0;
     *x = 0.0f;
     *y = 0.0f;
+
+#ifdef __SWITCH__
+    if (g_pad_ready && controller == 0) {
+        padUpdate(&g_pad);
+        const u64 held = padGetButtons(&g_pad);
+        if (held & HidNpadButton_A) { *buttons |= kA; }
+        if (held & HidNpadButton_B) { *buttons |= kB; }
+        if (held & HidNpadButton_X) { *buttons |= kCUp; }
+        if (held & HidNpadButton_Y) { *buttons |= kCLeft; }
+        if (held & HidNpadButton_Plus) { *buttons |= kStart; }
+        if (held & HidNpadButton_L) { *buttons |= kL; }
+        if (held & HidNpadButton_R) { *buttons |= kR; }
+        if (held & HidNpadButton_ZL) { *buttons |= kZ; }
+        if (held & HidNpadButton_Up) { *buttons |= kUp; }
+        if (held & HidNpadButton_Down) { *buttons |= kDown; }
+        if (held & HidNpadButton_Left) { *buttons |= kLeft; }
+        if (held & HidNpadButton_Right) { *buttons |= kRight; }
+
+        const HidAnalogStickState left = padGetStickPos(&g_pad, 0);
+        constexpr float stick_scale = 1.0f / 32767.0f;
+        constexpr float deadzone = 0.20f;
+        const float ax = static_cast<float>(left.x) * stick_scale;
+        const float ay = static_cast<float>(left.y) * stick_scale;
+        const float magnitude = std::sqrt(ax * ax + ay * ay);
+        if (magnitude > deadzone) {
+            const float scale = (std::min)(1.0f, (magnitude - deadzone) / (1.0f - deadzone)) / magnitude;
+            *x = ax * scale;
+            *y = ay * scale;
+        }
+
+        const HidAnalogStickState right = padGetStickPos(&g_pad, 1);
+        const float cx = static_cast<float>(right.x) * stick_scale;
+        const float cy = static_cast<float>(right.y) * stick_scale;
+        if (cx < -0.5f) { *buttons |= kCLeft; }
+        if (cx > 0.5f) { *buttons |= kCRight; }
+        if (cy > 0.5f) { *buttons |= kCUp; }
+        if (cy < -0.5f) { *buttons |= kCDown; }
+
+        apply_input_script(buttons, x, y);
+        return true;
+    }
+#endif
 
     SDL_GameController* pad = g_controllers[controller];
     if (pad != nullptr) {
@@ -405,6 +504,14 @@ bool sdl_input_poll(int controller, uint16_t* buttons, float* x, float* y) {
     if (controller != 0) {
         return false;
     }
+
+#ifdef __SWITCH__
+    // Applet controller input is serviced by libnx; without a detected pad
+    // still report a connected controller with neutral input so the guest does
+    // not fall back to "no controller".
+    apply_input_script(buttons, x, y);
+    return true;
+#endif
 
     // Keyboard fallback for port 1.
     const Uint8* keys = SDL_GetKeyboardState(nullptr);

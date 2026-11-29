@@ -68,8 +68,24 @@ void map_guest_hardware_windows(uint8_t* rdram) {
         logf("cart ROM alias left empty: no ROM loaded");
     }
 #else
-    (void) rdram;
-    logf("guest hardware windows are only mapped on Windows so far");
+    // The Switch mmap shim (src/runtime/switch/switch_compat.c) backs the whole
+    // allocation with read/write memory, so the hardware windows are already
+    // addressable; only the cart-ROM alias needs its contents.
+    for (const GuestWindow& window : kWindows) {
+        logf("mapped %s: guest 0x%08X..0x%08X at RDRAM offset 0x%zX", window.name,
+             static_cast<uint32_t>(window.guest_base),
+             static_cast<uint32_t>(window.guest_base) + static_cast<uint32_t>(window.size),
+             rdram_offset(window.guest_base));
+    }
+
+    const std::span<const uint8_t> rom = recomp::get_rom();
+    if (!rom.empty()) {
+        const size_t copy_size = (std::min)(rom.size(), kRomAliasBytes);
+        std::memcpy(rdram + rdram_offset(static_cast<int32_t>(0xB0000000)), rom.data(), copy_size);
+        logf("cart ROM alias preloaded with %zu bytes", copy_size);
+    } else {
+        logf("cart ROM alias left empty: no ROM loaded");
+    }
 #endif
 }
 
