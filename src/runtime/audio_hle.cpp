@@ -535,8 +535,50 @@ void process_acmd(uint8_t* rdram, uint32_t list_address, uint32_t list_size, Chu
             if (samples == 0 || samples > 2048) {
                 break;
             }
-            (void) w1; // parameter block: volumes come from the SETVOL commands
+            {
+                static const bool env_trace = [] {
+                    const char* v = std::getenv("SCARS_HLE_TRACE_ENV");
+                    return v != nullptr && v[0] != '0';
+                }();
+                if (env_trace) {
+                    const int16_t* p = &g_engine.dmem[0];
+                    std::fprintf(stderr,
+                                 "HLEENV task=%llu w1=%08X in=%03X out=%03X count=%03X aux=%03X/%03X vol4=%04X vol6=%04X vol8=%04X\n",
+                                 g_engine.tasks, w1, g_engine.in, g_engine.out, g_engine.count,
+                                 g_engine.aux_dry, g_engine.aux_wet,
+                                 (uint16_t)g_engine.vol[4], (uint16_t)g_engine.vol[6], (uint16_t)g_engine.vol[8]);
+                    std::fprintf(stderr, "HLEENV   A00=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xA00 / 2) + i]);
+                    std::fprintf(stderr, " IN5C0=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0x5C0 / 2) + i]);
+                    std::fprintf(stderr, " B40=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xB40 / 2) + i]);
+                    std::fprintf(stderr, " C80=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xC80 / 2) + i]);
+                    std::fprintf(stderr, " DC0=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xDC0 / 2) + i]);
+                    std::fprintf(stderr, "\n");
+                }
+            }
             cmd_envmixer(samples);
+            {
+                static const bool env_trace = [] {
+                    const char* v = std::getenv("SCARS_HLE_TRACE_ENV");
+                    return v != nullptr && v[0] != '0';
+                }();
+                if (env_trace) {
+                    const int16_t* p = &g_engine.dmem[0];
+                    std::fprintf(stderr, "HLEOUT task=%llu A00=", g_engine.tasks);
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xA00 / 2) + i]);
+                    std::fprintf(stderr, " B40=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xB40 / 2) + i]);
+                    std::fprintf(stderr, " C80=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xC80 / 2) + i]);
+                    std::fprintf(stderr, " DC0=");
+                    for (int i = 0; i < 8; i++) std::fprintf(stderr, "%04X", (uint16_t)p[(0xDC0 / 2) + i]);
+                    std::fprintf(stderr, "\n");
+                }
+            }
             stats.voicemixes++;
             break;
         }

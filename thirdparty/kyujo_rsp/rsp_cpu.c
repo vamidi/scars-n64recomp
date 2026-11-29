@@ -1065,6 +1065,22 @@ static unsigned int host_rsp_run_inner(void)
         if (sHooks && pc == 0x108) {
             FILE* cf = fopen("rsp_cmds.txt", "a");
             sLastOp = (R.gpr[26] >> 24) & 0xFF;
+            {
+                static int te = -1;
+                if (te < 0) te = getenv("SCARS_RSP_TRACE_ENV") != NULL;
+                if (te && sLastOp == 0x03) {
+                    uint32_t i;
+                    fprintf(stderr, "EXENV 360=");
+                    for (i = 0; i < 0x20; i++) fprintf(stderr, "%02X", R.dmem[(0x360 + i) & 0xFFF]);
+                    fprintf(stderr, " A00=");
+                    for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0xA00 + i) & 0xFFF]);
+                    fprintf(stderr, " B40=");
+                    for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0xB40 + i) & 0xFFF]);
+                    fprintf(stderr, " IN5C0=");
+                    for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0x5C0 + i) & 0xFFF]);
+                    fprintf(stderr, "\n");
+                }
+            }
             if (sLastOp == 0x0D && getenv("SCARS_RSP_TRACE_STORES") != NULL) {
                 sTraceStores = 400;
             }
@@ -1082,6 +1098,20 @@ static unsigned int host_rsp_run_inner(void)
                 fclose(cf);
             }
             sPrevOp = sLastOp;
+        }
+        /* End of ENVMIXER (J 0x118 at ROM text 0xD9C -> IMEM 0xE1C): dump the
+         * four buses so the exact mix can be compared with the HLE per voice. */
+        if (sHooks && pc == 0xE1C && getenv("SCARS_RSP_TRACE_ENV") != NULL) {
+            uint32_t i;
+            fprintf(stderr, "EXOUT r19=%03X r18=%03X r17=%03X r16=%03X A00=", R.gpr[19] & 0xFFF, R.gpr[18] & 0xFFF, R.gpr[17] & 0xFFF, R.gpr[16] & 0xFFF);
+            for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0xA00 + i) & 0xFFF]);
+            fprintf(stderr, " B40=");
+            for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0xB40 + i) & 0xFFF]);
+            fprintf(stderr, " C80=");
+            for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0xC80 + i) & 0xFFF]);
+            fprintf(stderr, " DC0=");
+            for (i = 0; i < 16; i++) fprintf(stderr, "%02X", R.dmem[(0xDC0 + i) & 0xFFF]);
+            fprintf(stderr, "\n");
         }
         /* Correct INTERLEAVE output dump: the game's 0x0D handler is ROM text
          * 0x30C (IMEM 0x38C, table entry 0x138C) and returns through IMEM
