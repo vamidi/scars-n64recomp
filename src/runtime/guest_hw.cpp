@@ -20,6 +20,10 @@ constexpr int32_t kAiStatus = static_cast<int32_t>(0xA450000C);
 
 constexpr uint32_t kAiStatusDmaBusy = 0x40000000u;  // bit 30: a buffer is playing
 constexpr uint32_t kAiStatusFifoFull = 0x80000000u; // bit 31: two buffers held
+// The real AI interrupt is serviced while the tail of the buffer still plays;
+// firing exactly at the end makes the game submit into an empty host queue and
+// the device under-runs. 8 ms covers the guest's audio-task processing.
+constexpr uint32_t kCompletionLeadMs = 8;
 
 using clock = std::chrono::steady_clock;
 
@@ -63,20 +67,23 @@ unsigned long long ai_completions = 0;
 
 void publish() {
     uint32_t played = played_bytes();
-    // Fire the completion slightly before the buffer ends. The game only submits
-    // its next buffer after the interrupt, so without this overlap its own
-    // processing time (a few ms) becomes an audible gap and the host queue slowly
-    // starves: measured 20 completions/s against the 22.05 the device needs, with
-    // underruns climbing. Real hardware hides the same gap because the interrupt
-    // is serviced while the tail of the buffer is still playing.
-    while (!state.buffer_ends.empty() && played >= state.buffer_ends.front()) {
+    const uint32_t lead = state.sample_rate * 4u * kCompletionLeadMs / 1000u;
+    // Fire the completion before the buffer ends. The game only submits its next
+    // buffer after the interrupt, so without this overlap its own processing time
+    // (a few ms) becomes an audible gap and the host queue slowly starves.
+    while (!state.buffer_ends.empty() && played + lead >= state.buffer_ends.front()) {
         state.buffer_ends.pop_front();
         ai_completions++;
     }
 
     if (state.buffer_ends.empty()) {
         state.playing = false;
-        state.queued_total = 0;
+        // The completion lead means the guest may already have queued the next
+        // buffer while this one's tail is still in the host queue. Only reset the
+        // cumulative offset once the device has actually consumed it.
+        if (played >= state.queued_total) {
+            state.queued_total = 0;
+        }
     }
     else {
         state.playing = true;
@@ -121,9 +128,6 @@ void guest_hw_audio_queued(uint32_t bytes) {
     }
 
 
-    if (state.buffer_ends.empty()) {
-        state.queued_total = 0;
-    }
     static const bool trace_queue = [] {
         const char* value = std::getenv("SCARS_AUDIO_PACING");
         return value != nullptr && value[0] != '0';

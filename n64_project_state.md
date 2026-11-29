@@ -2723,8 +2723,17 @@ gone. Same 10 s focused run:
 - **109 under-runs remain** — with the interpreter at ~1 ms/task, these are the
   AI/audio-output queue pacing, not the interpreter or the shadow.
 
-The HLE path has the same class of under-runs (44-88 in earlier logs), so the
-remaining gap is in the shared audio output/AI pacing, not the exact backend.
+I then added an 8 ms AI-completion lead and stopped resetting `queued_total`
+while a tail is still in the host queue. The count stayed **109**. The reason is
+that `audio_out` counts `SDL_GetQueuedAudioSize() == 0` **before** queueing the
+next frame; that is the **host SDL queue**, not the device. SDL's own
+512-sample device buffer still holds ~23 ms of audio, so this is a queue-level
+diagnostic, not necessarily an audible device underrun.
+
+The measured supply is 21,824 frames/s vs the device's 22,050 (~1.0% short);
+that is the game's AI task rate, not the interpreter. The HLE path has the same
+class (44-88). A true fix would resample/rate-match the last 1% or change the AI
+task pacing; the counter itself is not the interpreter gap.
 
 ### Notes
 
