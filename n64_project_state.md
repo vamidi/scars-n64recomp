@@ -2689,17 +2689,56 @@ but it needs the combined boot+main image and correct base plumbing, not a
 
 ---
 
-## HANDOVER - resume here (session 14 end)
+## Session 15 - in-game IMEM backend (optional Kyujo GPL)
+
+### Implemented
+
+- `thirdparty/kyujo_rsp/` vendors Kyujo's `rsp_cpu.c` (GPL-3.0) with the five
+  aspMain instructions (LBV/LLV/SBV/SLV/VSUBC) plus the clip group
+  **VCL/VCH/VCR**, ported from cxd4's CC0 `select.c` (VCC/VCO/VCE, accumulator
+  low half).
+- `src/runtime/rsp_interp.cpp`: loads the boot from
+  `OSTask::ucode_boot`, runs it on a real 4 KiB IMEM/DMEM with 12-bit PC, and
+  maps the 8 MiB RDRAM through a big-endian shadow (the runtime stores native
+  words).
+- Build option `SCARS_KYUJO_RSP` (default **OFF**). The `rsp_cpu.c` object is
+  built with clang-cl (/MD) and linked; the default build stays GPL-free.
+- Runtime selection: `SCARS_RSP_INTERPRETER=1` (and `SCARS_AUDIO_HLE=0`).
+  Enabling/distributing the backend makes the distribution GPL-3.0.
+
+### Measured
+
+10 s focused run with the interpreter backend:
+
+- 127 audio tasks, 127 AI completions, no interpreter fatal;
+- `audio_capture.pcm` 662,656 bytes;
+- throughput ~11,664 frames/s vs the 22,050 Hz device, **64 underruns**.
+
+The audio is the ucode's own MIXER/ENVMIXER/POLEF output by construction. The
+under-runs are a performance issue (8 MiB shadow + interpreter per task), not a
+correctness one; the HLE remains the default and real-time path.
+
+### Notes
+
+- The Naive 0.2-correlation HLE is unchanged; this backend is the reference/
+  optional exact path.
+- The shadow swap and interpreter cost are the next optimization if this becomes
+  the default.
+
+---
+
+## HANDOVER - resume here (session 15 end)
 
 Working: boot, menus, cup select, race, Controller Pak saving, scheduler, and
 HLE audio that is audibly plausible. The real-aspMain comparison proves the
 saved voice buffers match (ADPCM/resample/ENVMIXER voice path) but the dry
 master and final mix do not.
 
-Open: the MIXER/INTERLEAVE **0.2 correlation** (level is matched); the exact-
-ucode route needs a combined boot+main IMEM image and a base-aware handler
-table (session 14). Also open: car-select tire offset (session 9, needs a
-reference frame); rare PI-DMA crash (session 8).
+Open: the exact IMEM backend is implemented and runs (session 15), but its
+8 MiB shadow + interpreter cost causes AI under-runs; optimize before making it
+the default. The HLE still has the 0.2 mix correlation (level matched). Also
+open: car-select tire offset (session 9, needs a reference frame); rare PI-DMA
+crash (session 8).
 
 **Do not re-open:** the Controller Pak detection chain (session 7), the
 scheduler stall (session 8), the rumble `PFS_ERR_DEVICE` (session 10), or the

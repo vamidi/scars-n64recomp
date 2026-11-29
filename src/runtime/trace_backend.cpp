@@ -23,6 +23,11 @@
 RspExitReason scarsAspMain(uint8_t* rdram, uint32_t ucode_addr);
 #endif
 
+#ifdef SCARS_HAVE_KYUJO_RSP
+// Optional exact-aspMain backend (GPL-3.0, see thirdparty/kyujo_rsp).
+RspExitReason rsp_interp_run(uint8_t* rdram, uint32_t ucode_addr);
+#endif
+
 // Defined in ultramodern/src/scheduling.cpp: prints the in-memory ring of the
 // most recent scheduling events (thread parks, wake-ups, message deliveries).
 void scars_sched_dump_recent(const char* why);
@@ -142,6 +147,17 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
                   index, task->t.type, static_cast<uint32_t>(task->t.ucode), task->t.ucode_size,
                   static_cast<uint32_t>(task->t.ucode_data), task->t.ucode_data_size,
                   static_cast<uint32_t>(task->t.data_ptr), task->t.data_size);
+
+#ifdef SCARS_HAVE_KYUJO_RSP
+    // Exact-aspMain backend: the ROM ucode on a real IMEM/DMEM interpreter.
+    static const bool use_rsp_interpreter = [] {
+        const char* value = std::getenv("SCARS_RSP_INTERPRETER");
+        return value != nullptr && std::strcmp(value, "0") != 0;
+    }();
+    if (use_rsp_interpreter && task->t.type == M_AUDTASK) {
+        return &rsp_interp_run;
+    }
+#endif
 
     // Native audio engine (option 3): a drop-in RspUcodeFunc that decodes the
     // ACMD list instead of executing microcode.

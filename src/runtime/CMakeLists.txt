@@ -20,6 +20,41 @@ target_compile_definitions(scars PRIVATE
 
 target_link_libraries(scars PRIVATE librecomp ultramodern)
 
+# Optional exact-aspMain backend. rsp_cpu.c is GPL-3.0; enabling this makes the
+# resulting distribution GPL-3.0. It needs clang's vector extensions, so the
+# object is built with clang-cl even though the game uses MSVC.
+option(SCARS_KYUJO_RSP "Build the optional GPL Kyujo RSP interpreter backend" OFF)
+if(SCARS_KYUJO_RSP)
+    target_sources(scars PRIVATE rsp_interp.cpp)
+    target_compile_definitions(scars PRIVATE SCARS_HAVE_KYUJO_RSP=1)
+
+    find_program(KYUJO_CLANG_CL NAMES clang-cl
+        HINTS
+            "C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/Llvm/x64/bin"
+            "C:/Program Files/Microsoft Visual Studio/17/Community/VC/Tools/Llvm/x64/bin")
+    if(NOT KYUJO_CLANG_CL)
+        message(FATAL_ERROR "SCARS_KYUJO_RSP requires clang-cl (Visual Studio LLVM)")
+    endif()
+
+    set(KYUJO_RSP_OBJ "${CMAKE_CURRENT_BINARY_DIR}/kyujo_rsp.obj")
+    add_custom_command(
+        OUTPUT "${KYUJO_RSP_OBJ}"
+        COMMAND "${KYUJO_CLANG_CL}" /nologo /O2 /MD /c /TC
+            /I${CMAKE_SOURCE_DIR}/thirdparty/kyujo_rsp
+            /Fo${KYUJO_RSP_OBJ}
+            ${CMAKE_SOURCE_DIR}/thirdparty/kyujo_rsp/rsp_cpu.c
+        DEPENDS
+            "${CMAKE_SOURCE_DIR}/thirdparty/kyujo_rsp/rsp_cpu.c"
+            "${CMAKE_SOURCE_DIR}/thirdparty/kyujo_rsp/sp_shared.h"
+            "${CMAKE_SOURCE_DIR}/thirdparty/kyujo_rsp/platform.h"
+        COMMENT "Compiling Kyujo RSP interpreter (GPL-3.0, optional backend)"
+        VERBATIM)
+    set_source_files_properties("${KYUJO_RSP_OBJ}" PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+    target_sources(scars PRIVATE "${KYUJO_RSP_OBJ}")
+    add_custom_target(kyujo_rsp_build DEPENDS "${KYUJO_RSP_OBJ}")
+    add_dependencies(scars kyujo_rsp_build)
+endif()
+
 if(WIN32)
     # ultramodern's timer code uses the multimedia timer API.
     target_link_libraries(scars PRIVATE winmm)
