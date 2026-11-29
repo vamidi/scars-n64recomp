@@ -3489,3 +3489,51 @@ The AI audio task chain can stop at RSP task #3 under Eden
 (`ai_done=0`, `dev_frames` frozen). This reproduces with the old flat 800 MiB
 build too, so it is an Eden SDL-audio timing issue; it does not track the
 mapping change. Console audio is still unvalidated.
+
+### Addendum 2 - NXVK crash: pkg-config link order
+
+With the sparse mapping fixed, the console reached RT64/NXVK and crashed inside
+`RT64::Application::setup`. Atmosphère crash reports
+(`/atmosphere/crash_reports`) pointed at:
+
+```text
+PC = 0x0
+LR = wsi_device_init
+Stack: nvk_init_wsi -> nvk_physical_device_create ->
+       nvk_enumerate_physical_device -> enumerate_physical_devices ->
+       vk_common_EnumeratePhysicalDevices ->
+       plume::VulkanInterface::VulkanInterface ->
+       plume::CreateVulkanInterface -> RT64::Application::setup
+```
+
+`nvk_init_wsi` stores `get_fence_syncpt`/`get_scanout_params` callbacks into
+`wsi_device`, but `wsi_device_init` branched to NULL while the dispatch
+trampolines (`vk_tramp_GetPhysicalDeviceProperties`, ...) sat in registers.
+`stderr.log` showed NXVK starting normally, then nothing.
+
+Cause: `cmake/switch/FindNXVK.cmake` split the `nxvk.pc` `Libs:` into
+`target_link_options` and `target_link_libraries`. `--whole-archive`,
+`--start-group` and `-u vk_icdGetInstanceProcAddr` were emitted **before** the
+objects/libraries, so `libnvk.a` was linked selectively and the ICD dispatch
+table had null entries. The reference port keeps the `.pc` sequence as one
+ordered link list; ours now does the same:
+
+```text
+-Wl,--whole-archive -lnvk -Wl,--no-whole-archive
+-Wl,--start-group -lnvk_support -lz -lexpat -Wl,--end-group
+-Wl,-u,vk_icdGetInstanceProcAddr -Wl,--gc-sections
+```
+
+`scars.nro` grows from 21,141,701 to 21,235,909 B (more NXVK objects pulled from
+the archive), which is the expected effect of `--whole-archive`.
+
+Also added for diagnosis: RT64 setup progress lines and `stdout.log`/
+`stderr.log` mirrors on the SD card. `stderr.log` confirms NXVK loads:
+
+```text
+WARNING: NVK is not a conformant Vulkan implementation, testing use only.
+MESA: info: shader cache: sdmc:/switch/.mesa_shader_cache/....bin, 410 entries
+```
+
+Console retest of the ordered link is pending (FTP drops when the crashed
+process leaves the homebrew loader).

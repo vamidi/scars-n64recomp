@@ -30,7 +30,11 @@ devkitPro/NXVK wiring, and a project-side replacement for
 4. **NXVK** installed into `${DEVKITPRO}/portlibs/switch` so
    `lib/pkgconfig/nxvk.pc`, its headers and `libnvk.a`/`libnvk_support.a`
    exist. `cmake/switch/FindNXVK.cmake` parses `nxvk.pc` as text because
-   devkitPro's target pkg-config is a bash wrapper on Windows.
+   devkitPro's target pkg-config is a bash wrapper on Windows. **Keep the
+   `nxvk.pc` link order** (`--whole-archive -lnvk --no-whole-archive
+   --start-group -lnvk_support ... -u vk_icdGetInstanceProcAddr`). Splitting
+   the flags away from the libraries leaves null dispatch entries and crashes
+   in `wsi_device_init` during `vkEnumeratePhysicalDevices`.
 
 ## Preparing RT64 for Switch
 
