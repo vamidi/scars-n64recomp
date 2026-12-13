@@ -3661,3 +3661,62 @@ A DPI-aware `GetClientRect` on the game window returns **1920x1080** (window
 1944x1144 including the title bar). Screenshot captured at
 `%TEMP%\opencode\scars-1080p.png`. The Switch target is untouched: its window is
 the libnx VI window and the same Expand/Auto config is correct for 16:9.
+
+---
+
+## Session 24 - 2026-12-14 - presentation locked to 60 with interpolation
+
+### Decision
+
+The PC build is streamed at 60, so presentation is locked to 60 fps rather than
+following the monitor. The guest keeps its own tick (30 Hz today; one frame per
+2 VI retraces, `osViSetEvent(..., 2)` at `0x80213960`); the extra frames are
+RT64's interpolated 3D transforms, so physics, timers, race clock, audio and
+saves are untouched.
+
+### Changes
+
+- `configure_video()` (rt64_renderer.cpp) now sets `rr_option = Manual`,
+  `rr_manual_value = 60`. `SCARS_FPS=display` follows the monitor,
+  `SCARS_FPS=original` restores the old game-rate presentation (no
+  interpolation), and `SCARS_FPS=<n>` locks another rate.
+- `apply_config` maps `RefreshRate::{Original,Display,Manual}` through instead
+  of hardcoding `Original`/50.
+- Interpolation itself needs no switch: RT64 enables `lerpDesc` for every draw
+  call by default and turns on `generateInterpolatedFrames` when the target rate
+  is above `workload.viOriginalRate`. With the 60/2 divider that is 30, so a
+  60 target produces the in-between frames.
+
+### Verified
+
+Log:
+
+```text
+[scars] video: 16:9 expand, window integer scale, window 1920x1080, msaa=0, fps=60 (interpolated frames)
+[scars] RT64 config: api=0 msaa=0 res=2 ds=0 ar=1 hpfb=0 rr=2 rr_manual=60 wm=0 hr=0
+```
+
+PresentMon 2.6.1 console capture (12 s, 689 presents):
+
+| metric | value |
+|---|---|
+| presents | 689 / 12.1 s |
+| median `MsBetweenPresents` | 16.607 ms -> **60.22 fps** |
+| mean | 16.725 ms -> 59.79 fps |
+| middle-80% bucket | 577 of 579 in 12-20 ms |
+| present mode | `Composed: Flip`, `SyncInterval=0`, `AllowsTearing=0` (no tearing) |
+
+PresentMon was installed for the measurement (`winget install
+Intel.PresentMon.Console`); it is a diagnostic only, not a build dependency.
+
+### Notes
+
+- 2D/HUD/menu-transition content still updates at the game's 30 Hz tick; only
+  matched 3D draw calls get sub-frame motion.
+- The base rate is still the port's 30, not the PAL 25. Fixing that
+  (`ultramodern` VI thread at 50 Hz and RT64's `// TODO: PAL support` in
+  `VIHistory::logicalRateFromFactors`) is a separate change; interpolation would
+  then run 25 -> 60.
+- The same default applies to the (on-hold) Switch build; if it resumes, the
+  extra frames at 2133x1200 internal are likely too heavy for the Tegra and
+  should be PC-only.

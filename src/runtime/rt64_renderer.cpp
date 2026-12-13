@@ -188,11 +188,21 @@ void apply_config(RT64::Application& application, const ultramodern::renderer::G
             ? RT64::UserConfiguration::InternalColorFormat::Standard
             : RT64::UserConfiguration::InternalColorFormat::Automatic;
 
-    // The game runs at a fixed PAL cadence; presenting at the authored rate
-    // keeps timing decisions out of the renderer for now (Phase 5.6 revisits
-    // frame pacing and interpolation).
-    application.userConfig.refreshRate = RT64::UserConfiguration::RefreshRate::Original;
-    application.userConfig.refreshRateTarget = 50;
+    // Presentation rate. The guest still ticks at its own rate; when the target
+    // is above it, RT64 interpolates the 3D transforms and generates the
+    // in-between frames. configure_video() locks this to 60 by default.
+    switch (config.rr_option) {
+    case ultramodern::renderer::RefreshRate::Display:
+        application.userConfig.refreshRate = RT64::UserConfiguration::RefreshRate::Display;
+        break;
+    case ultramodern::renderer::RefreshRate::Manual:
+        application.userConfig.refreshRate = RT64::UserConfiguration::RefreshRate::Manual;
+        break;
+    default:
+        application.userConfig.refreshRate = RT64::UserConfiguration::RefreshRate::Original;
+        break;
+    }
+    application.userConfig.refreshRateTarget = config.rr_manual_value > 0 ? config.rr_manual_value : 60;
 }
 
 class Rt64Renderer final : public ultramodern::renderer::RendererContext {
@@ -496,6 +506,28 @@ void configure_video() {
     // tall as the window, whichever VI height the scene uses.
     config.res_option = Resolution::Auto;
 
+    // Presentation rate, and therefore frame interpolation. The guest renders
+    // at 30 (one frame per 2 VI retraces); a target above that makes RT64 lerp
+    // the 3D transforms and draw the in-between frames. Lock to 60 by default
+    // so a 60 fps capture gets a clean cadence; SCARS_FPS=display follows the
+    // monitor, SCARS_FPS=original keeps the game's rate, SCARS_FPS=<n> locks.
+    config.rr_option = RefreshRate::Manual;
+    config.rr_manual_value = 60;
+    if (const char* fps = std::getenv("SCARS_FPS"); fps != nullptr && fps[0] != '\0') {
+        if (std::strcmp(fps, "display") == 0) {
+            config.rr_option = RefreshRate::Display;
+        } else if (std::strcmp(fps, "original") == 0) {
+            config.rr_option = RefreshRate::Original;
+        } else {
+            char* end = nullptr;
+            const long value = std::strtol(fps, &end, 10);
+            if (end != fps && value >= 20 && value <= 1000) {
+                config.rr_option = RefreshRate::Manual;
+                config.rr_manual_value = static_cast<int>(value);
+            }
+        }
+    }
+
     if (const char* msaa = std::getenv("SCARS_MSAA"); msaa != nullptr && msaa[0] != '\0') {
         if (std::strcmp(msaa, "2") == 0) {
             config.msaa_option = Antialiasing::MSAA2X;
@@ -512,10 +544,20 @@ void configure_video() {
 
     const VideoMode mode = sdl_video_mode();
     const char* scale = std::getenv("SCARS_RES_SCALE");
-    logf("video: %s, %s%s, window %dx%d%s, msaa=%d", config.ar_option == AspectRatio::Expand ? "16:9 expand" : "4:3",
+    char fps_text[32];
+    if (config.rr_option == RefreshRate::Display) {
+        std::snprintf(fps_text, sizeof(fps_text), "display");
+    } else if (config.rr_option == RefreshRate::Original) {
+        std::snprintf(fps_text, sizeof(fps_text), "original");
+    } else {
+        std::snprintf(fps_text, sizeof(fps_text), "%d", config.rr_manual_value);
+    }
+    logf("video: %s, %s%s, window %dx%d%s, msaa=%d, fps=%s (%s)", 
+         config.ar_option == AspectRatio::Expand ? "16:9 expand" : "4:3",
          config.res_option == Resolution::Auto ? "window integer scale" : "manual",
          (scale != nullptr && scale[0] != '\0') ? " (SCARS_RES_SCALE)" : "", mode.width, mode.height,
-         mode.fullscreen ? " fullscreen desktop" : "", static_cast<int>(config.msaa_option));
+         mode.fullscreen ? " fullscreen desktop" : "", static_cast<int>(config.msaa_option), fps_text,
+         config.rr_option == RefreshRate::Original ? "game rate, no interpolation" : "interpolated frames");
 }
 
 std::unique_ptr<ultramodern::renderer::RendererContext> create_rt64_renderer(

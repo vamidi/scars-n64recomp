@@ -18,6 +18,9 @@ Playable on PC:
 - boot, title, menus, cup select, race; **WASD** steer, **C** item, **E** jump;
 - RT64 renderer through SDL2 at **1920x1080 / 16:9** by default (RT64 expand
   widescreen, window-integer-scale rendering); 4:3 and other sizes via env;
+- presentation locked to **60 fps** with RT64 frame interpolation (the game
+  still simulates at its own 30 Hz tick; the extra frames are lerped 3D
+  transforms, so physics and timing are untouched);
 - Controller Pak saving;
 - deterministic input scripting and audio capture for validation;
 - audio runs the **real `aspMain` microcode** (RSPRecomp, the same route DKR
@@ -163,6 +166,7 @@ Put your ROM at `data/scars.z64` (or next to the executable) and run
 | `SCARS_FULLSCREEN=1` | Borderless fullscreen desktop instead of a window |
 | `SCARS_ASPECT=original` | Keep pillarboxed 4:3 instead of the default 16:9 expand |
 | `SCARS_RES_SCALE=<n>` | Exact RT64 render multiplier (default: window integer scale) |
+| `SCARS_FPS=60` | Presentation rate (default `60`, fixed; `display` follows the monitor, `original` disables interpolation, `<n>` locks another rate) |
 | `SCARS_MSAA=2\|4\|8` | Multisampling (default off; the integer-scale render already supersamples) |
 | `SCARS_AUDIO_CAPTURE=1` | Write `audio_capture.pcm`/`.sizes` of everything queued |
 | `SCARS_AUDIO_HLE=1` | HLE fallback (not recommended; see above) |
