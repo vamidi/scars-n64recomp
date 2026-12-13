@@ -3537,3 +3537,86 @@ MESA: info: shader cache: sdmc:/switch/.mesa_shader_cache/....bin, 410 entries
 
 Console retest of the ordered link is pending (FTP drops when the crashed
 process leaves the homebrew loader).
+
+---
+
+## Session 22 - 2026-12-13 - the last missed handler: a delay-slot off-by-four
+
+### Direction
+
+The Switch port is on hold: the game will be streamed to the console from the PC
+build instead. The Switch diagnostics from the last session are committed
+(`c5163df` plus the runtime submodule `adaf662`). Work returns to the PC
+corpus, with "the whole game playable" as the goal.
+
+### Audit of the recompiled function map
+
+The corpus covers every direct branch and `jal` target: N64Recomp fails the
+build on any branch outside a listed function, and it builds. The only way a
+game function can be missing is an indirect call through a pointer table that
+Ghidra did not follow. Auditing the ROM for every 32-bit word that points into
+the code section, and for every `lui`/`addiu` materialisation of a code
+address, leaves only one such table in use by the game: the state-handler table
+at `0x802AC200`.
+
+The handlers that mattered were already added by `tools/patch_symbols.py`
+(`FUN_802494F4`, `FUN_80250048`, `FUN_80250688`, `FUN_80250C64`,
+`FUN_80252160`), but the last two entries were four bytes early:
+
+| table entry | had been listed as | real entry |
+|---|---|---|
+| `0x802AC25C` = `0x802527C4` | `FUN_802527C0` (a `nop` delay slot) | `0x802527C4` |
+| (next handler) | `FUN_80252C58` (a `nop` delay slot) | `0x80252C5C` |
+
+The word at `0x802527C0` is the delay slot of `FUN_80252160`'s final
+`jr $ra`; `0x80252C58` is the delay slot of `FUN_802527C4`'s return. The main
+loop (`FUN_8024e8f0`) loads each queued handler and calls `FUN_802535f4`, which
+is `jalr $a0` and therefore `LOOKUP_FUNC`; the runtime lookup is an exact
+address match (`librecomp/src/overlays.cpp`, `get_function`). With the old
+boundaries the game would exit with `Failed to find function at 0x802527C4`
+when state 6 pushed that handler:
+
+```c
+// funcs_7.c, around 0x8024EF20 (inside FUN_8024ec00)
+FUN_80247a1c(rdram, ctx);
+ctx->r16 = 6;                     // addiu $s0, $zero, 0x6
+...
+ctx->r3 = MEM_W(ctx->r1, -0X3DBC); // table[17 + 6] = table[23] = 0x802527C4
+MEM_W(0X0, ctx->r2) = ctx->r3;     // push onto 0x802BD998
+```
+
+### Fix
+
+`tools/patch_symbols.py` now lists `FUN_802527C4` (`0x498`) and
+`FUN_80252C5C` (`0xD4`) and migrates a TOML produced by the old script instead
+of adding a second copy. `FUN_80252160` grew to `0x664` so its own delay slot
+is inside the function. Regenerating gives the same 848 functions with:
+
+```text
+{ .func = FUN_802527C4, .offset = 0x000523C4, .rom_size = 0x00000498 },
+{ .func = FUN_80252C5C, .offset = 0x0005285C, .rom_size = 0x000000D4 },
+```
+
+Verified on the PC build: `N64Recomp` reports 848 functions, `scars.exe`
+relinks, and a 22 s headless run (`SCARS_RENDERER_NULL=1`) reaches VI 1200 with
+no `Failed to find function` and a healthy status line.
+
+### Code that is still not in the function map (and why it is not a call target)
+
+- `0x8026F5C0..0x802729D0`: the RSP microcode images (F3DEX2 graphics at
+  `0x8026F5C0`, `aspMain` at `0x80271BB0`), not CPU code.
+- `0x80275240..0x80275B90`: libultra's exception handler (`__osException`
+  prologue/restore). The runtime owns exceptions; the game never calls it.
+- `0x8020043C..0x802011A8`: boot data (float/constant tables, display-list
+  pointers).
+- `0x8020E898`, `0x8023A3C0`, `0x80277460`, `0x8027781C`, `0x8027AF18`,
+  `0x8027E060` and the tiny 4-16 byte gaps: unreferenced leaf code or
+  epilogue/alignment fragments. No literal pointer, `lui`/`addiu` pair, branch
+  or `jal` in the ROM reaches them.
+
+### Next
+
+Play through with the patched build: finish a race, walk the cup rounds with
+RETIRE, and check the new handlers run. Any remaining miss still surfaces as
+`Failed to find function at 0x...` in `scars-log.txt`; the address is the first
+thing to add to `patch_symbols.py`.
