@@ -250,6 +250,9 @@ int main(int argc, char** argv) {
             .update_gfx = &scars::sdl_pump_events,
         };
     } else {
+        // 16:9 / 1080p defaults (SCARS_ASPECT, SCARS_RES_SCALE, SCARS_MSAA,
+        // SCARS_WINDOW_WIDTH/HEIGHT, SCARS_FULLSCREEN override them).
+        scars::configure_video();
         config.renderer_callbacks = ultramodern::renderer::callbacks_t{
             .create_render_context = &scars::create_rt64_renderer,
         };

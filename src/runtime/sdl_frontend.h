@@ -25,6 +25,16 @@ void sdl_shutdown();
 ultramodern::renderer::WindowHandle sdl_create_window(void* gfx_data);
 void sdl_pump_events(void* gfx_data);
 
+// Requested presentation size and mode. Defaults to 1920x1080 windowed;
+// SCARS_WINDOW_WIDTH/SCARS_WINDOW_HEIGHT and SCARS_FULLSCREEN override it.
+// The renderer reads the same env vars for its aspect-ratio defaults.
+struct VideoMode {
+    int width = 1920;
+    int height = 1080;
+    bool fullscreen = false;
+};
+VideoMode sdl_video_mode();
+
 SDL_Window* sdl_window();
 
 // N64 controller mapping for `controller` (0-based port). Returns false when

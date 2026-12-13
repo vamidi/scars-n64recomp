@@ -3620,3 +3620,44 @@ Play through with the patched build: finish a race, walk the cup rounds with
 RETIRE, and check the new handlers run. Any remaining miss still surfaces as
 `Failed to find function at 0x...` in `scars-log.txt`; the address is the first
 thing to add to `patch_symbols.py`.
+
+---
+
+## Session 23 - 2026-12-13 - 1920x1080 / 16:9 presentation
+
+The PC build becomes the thing that is streamed, so the presentation defaults
+moved from a 960x720 window rendering at 1x to 1920x1080 with RT64 expanding
+the 4:3 source to 16:9.
+
+### Changes
+
+- `sdl_frontend.cpp`: window defaults to **1920x1080** (`SCARS_WINDOW_WIDTH` /
+  `SCARS_WINDOW_HEIGHT`), optional borderless fullscreen (`SCARS_FULLSCREEN=1`),
+  and `SDL_HINT_WINDOWS_DPI_AWARENESS=permonitorv2` before `SDL_Init` so the
+  client area really is 1920x1080 physical pixels on a scaled desktop.
+- `rt64_renderer.cpp`, new `configure_video()` (called from `main` before
+  `recomp::start`): sets `ar_option = Expand` and `res_option = Auto`.
+  - Expand makes RT64 widen the projection (x row) instead of stretching the
+    image; a 16:9 window therefore shows a wider field of view.
+  - Auto maps to `WindowIntegerScale`, which renders at least one pixel per
+    window line from the real VI height (5x for a 240-line PAL frame at 1080p,
+    i.e. 2133x1200 internal, downsampled to the 1920x1080 swapchain).
+- Overrides: `SCARS_ASPECT=original` (4:3), `SCARS_RES_SCALE=<n>` (exact RT64
+  manual multiplier), `SCARS_MSAA=2|4|8` (default off; the integer-scale render
+  already supersamples).
+
+`apply_config` honours `SCARS_RES_SCALE` as RT64 `Manual` resolution; unset
+keeps the ultramodern option.
+
+### Verified
+
+```text
+[scars] video: 16:9 expand, window integer scale, window 1920x1080, msaa=0
+[scars] window created (1920x1080 windowed, pixels 1920x1080), SDL window id 1
+[scars] RT64 config: api=0 msaa=0 res=2 ds=0 ar=1 hpfb=0 rr=0 rr_manual=0 wm=0 hr=0
+```
+
+A DPI-aware `GetClientRect` on the game window returns **1920x1080** (window
+1944x1144 including the title bar). Screenshot captured at
+`%TEMP%\opencode\scars-1080p.png`. The Switch target is untouched: its window is
+the libnx VI window and the same Expand/Auto config is correct for 16:9.

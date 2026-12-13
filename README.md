@@ -16,7 +16,8 @@ Live status and the ordered history/roadmap:
 Playable on PC:
 
 - boot, title, menus, cup select, race; **WASD** steer, **C** item, **E** jump;
-- RT64 renderer through SDL2;
+- RT64 renderer through SDL2 at **1920x1080 / 16:9** by default (RT64 expand
+  widescreen, window-integer-scale rendering); 4:3 and other sizes via env;
 - Controller Pak saving;
 - deterministic input scripting and audio capture for validation;
 - audio runs the **real `aspMain` microcode** (RSPRecomp, the same route DKR
@@ -158,6 +159,11 @@ Put your ROM at `data/scars.z64` (or next to the executable) and run
 |---|---|
 | `SCARS_USER_DIR` | Override the save/config directory |
 | `SCARS_INPUT_SCRIPT` | Deterministic controller schedule, e.g. `1200-1900/60:S:10,2400-60000/60:A:50` |
+| `SCARS_WINDOW_WIDTH` / `SCARS_WINDOW_HEIGHT` | Presentation size (default `1920x1080`) |
+| `SCARS_FULLSCREEN=1` | Borderless fullscreen desktop instead of a window |
+| `SCARS_ASPECT=original` | Keep pillarboxed 4:3 instead of the default 16:9 expand |
+| `SCARS_RES_SCALE=<n>` | Exact RT64 render multiplier (default: window integer scale) |
+| `SCARS_MSAA=2\|4\|8` | Multisampling (default off; the integer-scale render already supersamples) |
 | `SCARS_AUDIO_CAPTURE=1` | Write `audio_capture.pcm`/`.sizes` of everything queued |
 | `SCARS_AUDIO_HLE=1` | HLE fallback (not recommended; see above) |
 | `SCARS_RSP_INTERPRETER=1` | Kyujo exact interpreter (GPL build) |

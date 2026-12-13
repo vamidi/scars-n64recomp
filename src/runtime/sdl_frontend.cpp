@@ -39,6 +39,24 @@ PadState g_pad{};
 bool g_pad_ready = false;
 #endif
 
+int env_int(const char* name, int fallback) {
+    const char* value = std::getenv(name);
+    if (value == nullptr || value[0] == '\0') {
+        return fallback;
+    }
+    char* end = nullptr;
+    const long parsed = std::strtol(value, &end, 10);
+    if (end == value || parsed < 16 || parsed > 16384) {
+        return fallback;
+    }
+    return static_cast<int>(parsed);
+}
+
+bool env_flag(const char* name) {
+    const char* value = std::getenv(name);
+    return value != nullptr && value[0] != '\0' && std::strcmp(value, "0") != 0;
+}
+
 // N64 button bits, as osContPad uses them.
 constexpr uint16_t kA = 0x8000;
 constexpr uint16_t kB = 0x4000;
@@ -263,6 +281,17 @@ void open_available_controllers() {
 
 } // namespace
 
+VideoMode sdl_video_mode() {
+    static const VideoMode mode = [] {
+        VideoMode value;
+        value.width = env_int("SCARS_WINDOW_WIDTH", 1920);
+        value.height = env_int("SCARS_WINDOW_HEIGHT", 1080);
+        value.fullscreen = env_flag("SCARS_FULLSCREEN");
+        return value;
+    }();
+    return mode;
+}
+
 bool sdl_init() {
 #ifdef __SWITCH__
     if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
@@ -274,6 +303,12 @@ bool sdl_init() {
     padInitializeDefault(&g_pad);
     g_pad_ready = true;
 #else
+#ifdef _WIN32
+    // Ask for physical pixels. Without this Windows scales the window bitmap,
+    // and a 1920x1080 request would be captured at the desktop scale (e.g.
+    // 2880x1620). This keeps the swapchain exactly the requested size.
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER | SDL_INIT_EVENTS) != 0) {
         logf("SDL_Init failed: %s", SDL_GetError());
         return false;
@@ -311,16 +346,27 @@ ultramodern::renderer::WindowHandle sdl_create_window(void* gfx_data) {
     return reinterpret_cast<SDL_Window*>(static_cast<uintptr_t>(1));
 #endif
     if (g_window == nullptr) {
-        // 4:3 at 3x the N64's 320x240; RT64 scales the VI image to fit.
-        constexpr int width = 960;
-        constexpr int height = 720;
-        g_window = SDL_CreateWindow("S.C.A.R.S (recompiled)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width,
-                                    height, SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+        const VideoMode mode = sdl_video_mode();
+        // 16:9 at 1080p by default; RT64 expands the viewport to this window
+        // (see configure_video), so the 4:3 source is not stretched.
+        Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+        if (mode.fullscreen) {
+            flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+        }
+        g_window = SDL_CreateWindow("S.C.A.R.S (recompiled)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                    mode.width, mode.height, flags);
         if (g_window == nullptr) {
             logf("SDL_CreateWindow failed: %s", SDL_GetError());
             return {};
         }
-        logf("window created (%dx%d), SDL window id %u", width, height, SDL_GetWindowID(g_window));
+        int pixels_w = mode.width;
+        int pixels_h = mode.height;
+#if !defined(__SWITCH__) && SDL_VERSION_ATLEAST(2, 26, 0)
+        SDL_GetWindowSizeInPixels(g_window, &pixels_w, &pixels_h);
+#endif
+        logf("window created (%dx%d %s, pixels %dx%d), SDL window id %u", mode.width, mode.height,
+             mode.fullscreen ? "fullscreen desktop" : "windowed", pixels_w, pixels_h,
+             SDL_GetWindowID(g_window));
     }
 
     ultramodern::renderer::WindowHandle handle{};

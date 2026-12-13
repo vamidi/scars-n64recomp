@@ -27,6 +27,11 @@ struct Application;
 
 namespace scars {
 
+// Applies the presentation defaults (16:9 via RT64 Expand, window-integer-scale
+// rendering) and the SCARS_ASPECT / SCARS_RES_SCALE / SCARS_MSAA overrides to
+// ultramodern's graphics config. Call before recomp::start.
+void configure_video();
+
 // Factory for recomp::Configuration::renderer_callbacks.
 std::unique_ptr<ultramodern::renderer::RendererContext> create_rt64_renderer(uint8_t* rdram,
                                                                              ultramodern::renderer::WindowHandle window_handle,

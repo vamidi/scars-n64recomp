@@ -1,10 +1,12 @@
 #include "rt64_renderer.h"
 #include "scars_log.h"
+#include "sdl_frontend.h"
 
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #ifdef _WIN32
 // dxcapi.h (pulled in by RT64's headers) derives from IUnknown; with
@@ -151,13 +153,33 @@ void apply_config(RT64::Application& application, const ultramodern::renderer::G
     application.userConfig.graphicsAPI = to_rt64(config.api_option);
     application.userConfig.antialiasing = to_rt64(config.msaa_option);
     application.userConfig.aspectRatio = to_rt64(config.ar_option);
-    application.userConfig.resolution = config.res_option == ultramodern::renderer::Resolution::Auto
-                                            ? RT64::UserConfiguration::Resolution::WindowIntegerScale
-                                            : RT64::UserConfiguration::Resolution::Manual;
-    application.userConfig.resolutionMultiplier = config.res_option == ultramodern::renderer::Resolution::Original2x
-                                                      ? 2.0 * (config.ds_option > 0 ? config.ds_option : 1)
-                                                      : static_cast<double>(config.ds_option > 0 ? config.ds_option : 1);
-    application.userConfig.downsampleMultiplier = config.ds_option > 0 ? config.ds_option : 1;
+
+    // SCARS_RES_SCALE adds an exact multiplier (RT64 Manual resolution). Unset
+    // keeps the ultramodern option: Auto renders at the window's integer scale,
+    // so a 1080p window always has at least 1080 internal lines.
+    double manual_scale = 0.0;
+    if (const char* scale = std::getenv("SCARS_RES_SCALE"); scale != nullptr && scale[0] != '\0') {
+        char* end = nullptr;
+        manual_scale = std::strtod(scale, &end);
+        if (end == scale || manual_scale <= 0.0) {
+            manual_scale = 0.0;
+        }
+    }
+
+    if (manual_scale > 0.0) {
+        application.userConfig.resolution = RT64::UserConfiguration::Resolution::Manual;
+        application.userConfig.resolutionMultiplier = manual_scale;
+        application.userConfig.downsampleMultiplier = 1;
+    } else {
+        application.userConfig.resolution = config.res_option == ultramodern::renderer::Resolution::Auto
+                                                ? RT64::UserConfiguration::Resolution::WindowIntegerScale
+                                                : RT64::UserConfiguration::Resolution::Manual;
+        application.userConfig.resolutionMultiplier =
+            config.res_option == ultramodern::renderer::Resolution::Original2x
+                ? 2.0 * (config.ds_option > 0 ? config.ds_option : 1)
+                : static_cast<double>(config.ds_option > 0 ? config.ds_option : 1);
+        application.userConfig.downsampleMultiplier = config.ds_option > 0 ? config.ds_option : 1;
+    }
     application.userConfig.displayBuffering = RT64::UserConfiguration::DisplayBuffering::Triple;
     application.userConfig.internalColorFormat =
         config.hpfb_option == ultramodern::renderer::HighPrecisionFramebuffer::On
@@ -455,6 +477,46 @@ private:
 };
 
 } // namespace
+
+void configure_video() {
+    using namespace ultramodern::renderer;
+    GraphicsConfig config = get_graphics_config();
+
+    // Widescreen is the default. RT64's Expand multiplies the projection's x
+    // row by the target aspect, so a 16:9 window widens the field of view
+    // instead of stretching the 4:3 image. SCARS_ASPECT=original keeps 4:3.
+    const char* aspect = std::getenv("SCARS_ASPECT");
+    if (aspect != nullptr && (std::strcmp(aspect, "original") == 0 || std::strcmp(aspect, "4:3") == 0)) {
+        config.ar_option = AspectRatio::Original;
+    } else {
+        config.ar_option = AspectRatio::Expand;
+    }
+
+    // Auto maps to RT64's WindowIntegerScale: the render target is at least as
+    // tall as the window, whichever VI height the scene uses.
+    config.res_option = Resolution::Auto;
+
+    if (const char* msaa = std::getenv("SCARS_MSAA"); msaa != nullptr && msaa[0] != '\0') {
+        if (std::strcmp(msaa, "2") == 0) {
+            config.msaa_option = Antialiasing::MSAA2X;
+        } else if (std::strcmp(msaa, "4") == 0) {
+            config.msaa_option = Antialiasing::MSAA4X;
+        } else if (std::strcmp(msaa, "8") == 0) {
+            config.msaa_option = Antialiasing::MSAA8X;
+        } else {
+            config.msaa_option = Antialiasing::None;
+        }
+    }
+
+    set_graphics_config(config);
+
+    const VideoMode mode = sdl_video_mode();
+    const char* scale = std::getenv("SCARS_RES_SCALE");
+    logf("video: %s, %s%s, window %dx%d%s, msaa=%d", config.ar_option == AspectRatio::Expand ? "16:9 expand" : "4:3",
+         config.res_option == Resolution::Auto ? "window integer scale" : "manual",
+         (scale != nullptr && scale[0] != '\0') ? " (SCARS_RES_SCALE)" : "", mode.width, mode.height,
+         mode.fullscreen ? " fullscreen desktop" : "", static_cast<int>(config.msaa_option));
+}
 
 std::unique_ptr<ultramodern::renderer::RendererContext> create_rt64_renderer(
     uint8_t* rdram, ultramodern::renderer::WindowHandle window_handle, bool developer_mode) {
