@@ -6,6 +6,7 @@
 #include "scars_log.h"
 
 #include <atomic>
+#include <chrono>
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -147,6 +148,37 @@ RspExitReason empty_audio_task(uint8_t*, uint32_t) {
     return RspExitReason::Broke;
 }
 
+#ifdef SCARS_HAVE_RECOMP_ASPMAIN
+RspExitReason timed_aspMain(uint8_t* rdram, uint32_t ucode_addr) {
+    const auto start = std::chrono::steady_clock::now();
+    const RspExitReason result = scarsAspMain(rdram, ucode_addr);
+    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count();
+    static unsigned long long count = 0;
+    static unsigned long long total_us = 0;
+    static unsigned long long max_us = 0;
+    static unsigned long long window_total_us = 0;
+    static unsigned long long window_max_us = 0;
+    count++;
+    total_us += static_cast<unsigned long long>(us);
+    window_total_us += static_cast<unsigned long long>(us);
+    if (static_cast<unsigned long long>(us) > max_us) {
+        max_us = static_cast<unsigned long long>(us);
+    }
+    if (static_cast<unsigned long long>(us) > window_max_us) {
+        window_max_us = static_cast<unsigned long long>(us);
+    }
+    if ((count % 60) == 0) {
+        logf("perf: audio rsp=%llu window_avg=%llu us window_max=%llu us (cumulative avg=%llu us max=%llu us)",
+             count, window_total_us / 60, window_max_us, total_us / count, max_us);
+        window_total_us = 0;
+        window_max_us = 0;
+    }
+    return result;
+}
+#endif
+
 RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
     const unsigned long long index = rsp_tasks.fetch_add(1) + 1;
     log_throttled("rsp", 8,
@@ -189,7 +221,7 @@ RspUcodeFunc* get_trace_rsp_microcode(const OSTask* task) {
         if (task->t.data_size == 0) {
             return &empty_audio_task;
         }
-        return &scarsAspMain;
+        return &timed_aspMain;
     }
 #endif
 
@@ -419,6 +451,21 @@ void on_vi() {
     guest_hw_tick();
     const unsigned long long index = vis.fetch_add(1) + 1;
     log_throttled("vi", 5, "VI #%llu", index);
+
+    {
+        static auto last_time = std::chrono::steady_clock::now();
+        static unsigned long long last_index = 0;
+        if ((index % 120) == 0) {
+            const auto now = std::chrono::steady_clock::now();
+            const double seconds = std::chrono::duration<double>(now - last_time).count();
+            const unsigned long long frames = index - last_index;
+            last_time = now;
+            last_index = index;
+            if (seconds > 0.0) {
+                logf("perf: vi fps=%.1f (%llu frames in %.3f s)", frames / seconds, frames, seconds);
+            }
+        }
+    }
 
 #ifdef __SWITCH__
     // Apply a dock/undock resolution change from the VI thread. The next

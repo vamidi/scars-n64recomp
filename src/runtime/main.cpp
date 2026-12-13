@@ -157,6 +157,9 @@ int main(int argc, char** argv) {
     std::freopen("sdmc:/switch/scars/stderr.log", "w", stderr);
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     std::setvbuf(stderr, nullptr, _IONBF, 0);
+    // The NRO is ASLR'd; put a known code address in the log so Atmosphère
+    // crash-report PCs can be converted to module offsets with nm/addr2line.
+    scars::logf("switch module: main=%p", reinterpret_cast<void*>(&main));
 #endif
     // Generated and runtime code prints progress with printf; keep it unbuffered
     // so a fault does not swallow the last lines.

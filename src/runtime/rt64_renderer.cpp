@@ -235,6 +235,11 @@ public:
         logf("RT64: Application created; calling setup");
         const auto config = ultramodern::renderer::get_graphics_config();
         apply_config(*application_, config);
+        logf("RT64 config: api=%d msaa=%d res=%d ds=%d ar=%d hpfb=%d rr=%d rr_manual=%d wm=%d hr=%d",
+             static_cast<int>(config.api_option), static_cast<int>(config.msaa_option),
+             static_cast<int>(config.res_option), config.ds_option, static_cast<int>(config.ar_option),
+             static_cast<int>(config.hpfb_option), static_cast<int>(config.rr_option),
+             config.rr_manual_value, static_cast<int>(config.wm_option), static_cast<int>(config.hr_option));
         application_->userConfig.developerMode = developer_mode;
         // Trim the inferred VI guard rows so the 320x200-ish PAL image fills the
         // window without a border.
@@ -336,6 +341,14 @@ public:
             application_->interpreter->loadUCodeGBI(static_cast<uint32_t>(task->t.ucode) & 0x1FFFFFFFu,
                                                     static_cast<uint32_t>(task->t.ucode_data) & 0x1FFFFFFFu, true);
             const bool recognised = application_->interpreter->hleGBI != nullptr;
+            if (!recognised) {
+                // The game switches ucode at some screens (the language menu
+                // does). Keep the address visible so the missing GBI can be
+                // identified from the log.
+                logf("RT64: no GBI for ucode=0x%08X data=0x%08X (task data 0x%08X size 0x%X)",
+                     static_cast<uint32_t>(task->t.ucode), static_cast<uint32_t>(task->t.ucode_data),
+                     data_ptr, static_cast<uint32_t>(task->t.data_size));
+            }
             if (!ucode_reported_) {
                 ucode_reported_ = true;
                 if (recognised) {
@@ -357,7 +370,34 @@ public:
 
         log_throttled("rt64-dl", 4, "RT64 decoding display list 0x%08X (size 0x%X)", data_ptr,
                       task->t.data_size);
-        if (!guarded_process_display_lists(application_.get(), rdram_, data_ptr, data_ptr + task->t.data_size)) {
+        const auto dl_start = std::chrono::steady_clock::now();
+        const bool dl_ok = guarded_process_display_lists(application_.get(), rdram_, data_ptr, data_ptr + task->t.data_size);
+        const auto dl_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now() - dl_start)
+                               .count();
+        {
+            static unsigned long long count = 0;
+            static unsigned long long total_us = 0;
+            static unsigned long long max_us = 0;
+            static unsigned long long window_total_us = 0;
+            static unsigned long long window_max_us = 0;
+            count++;
+            total_us += static_cast<unsigned long long>(dl_us);
+            window_total_us += static_cast<unsigned long long>(dl_us);
+            if (static_cast<unsigned long long>(dl_us) > max_us) {
+                max_us = static_cast<unsigned long long>(dl_us);
+            }
+            if (static_cast<unsigned long long>(dl_us) > window_max_us) {
+                window_max_us = static_cast<unsigned long long>(dl_us);
+            }
+            if ((count % 60) == 0) {
+                logf("perf: display lists=%llu window_avg=%llu us window_max=%llu us (cumulative avg=%llu us max=%llu us)",
+                     count, window_total_us / 60, window_max_us, total_us / count, max_us);
+                window_total_us = 0;
+                window_max_us = 0;
+            }
+        }
+        if (!dl_ok) {
             logf("RT64 faulted interpreting display list 0x%08X (size 0x%X); skipping this frame",
                  data_ptr, static_cast<uint32_t>(task->t.data_size));
         }
@@ -371,8 +411,23 @@ public:
     }
 
     void update_screen() override {
-        if (application_ != nullptr) {
+        if (application_) {
+            const auto start = std::chrono::steady_clock::now();
             application_->updateScreen();
+            const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+            static unsigned long long count = 0;
+            static unsigned long long total_us = 0;
+            static unsigned long long max_us = 0;
+            count++;
+            total_us += static_cast<unsigned long long>(us);
+            if (static_cast<unsigned long long>(us) > max_us) {
+                max_us = static_cast<unsigned long long>(us);
+            }
+            if ((count % 60) == 0) {
+                logf("perf: updateScreen=%llu avg=%llu us max=%llu us", count, total_us / count, max_us);
+            }
         }
     }
 

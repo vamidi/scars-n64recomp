@@ -36,7 +36,7 @@
 // RDRAM/heap window backed at the start of the 800 MiB span. The guest only
 // uses the first 8 MiB; librecomp's heap starts at 16 MiB and needs a few
 // pages, so 32 MiB is plenty (recomp::mem_size is 32 MiB on Switch).
-#define SCARS_SWITCH_RDRAM_BYTES (32U * 1024U * 1024U)
+#define SCARS_SWITCH_RDRAM_BYTES (64U * 1024U * 1024U)
 // Inline MMIO windows the guest reads directly:
 //   0xA4500004 -> offset 0x24500000 (AI_LEN), inside 0x24000000..0x25000000
 //   0xB0000000 -> offset 0x30000000 (KSEG1 cart alias, up to 8 MiB ROM)
