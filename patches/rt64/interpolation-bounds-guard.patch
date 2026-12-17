@@ -1,0 +1,76 @@
+diff --git a/src/render/rt64_projection_processor.cpp b/src/render/rt64_projection_processor.cpp
+--- a/src/render/rt64_projection_processor.cpp
++++ b/src/render/rt64_projection_processor.cpp
+@@ -4,6 +4,8 @@
+ 
+ #include "rt64_projection_processor.h"
+ 
++#include <cstdio>
++
+ #include "common/rt64_math.h"
+ #include "hle/rt64_workload_queue.h"
+ 
+@@ -74,9 +76,24 @@ namespace RT64 {
+                 const GameFrameMap::ViewProjectionMap &viewProjMap = workloadMap.viewProjections[proj.transformsIndex];
+                 if (viewProjMap.mapped) {
+                     const Workload &prevWorkload = p.workloadQueue->workloads[workloadMap.prevWorkloadIndex];
+-                    prevViewMatrix = &prevWorkload.drawData.viewTransforms[viewProjMap.prevTransformIndex];
+-                    prevProjMatrix = &prevWorkload.drawData.projTransforms[viewProjMap.prevTransformIndex];
+-                    rigidBody = &viewProjMap.rigidBody;
++                    // The previous workload may have been recycled with fewer transforms, which
++                    // leaves prevTransformIndex out of range. Skip interpolation for this
++                    // projection instead of dereferencing a stale index.
++                    if ((viewProjMap.prevTransformIndex < prevWorkload.drawData.viewTransforms.size()) &&
++                        (viewProjMap.prevTransformIndex < prevWorkload.drawData.projTransforms.size())) {
++                        prevViewMatrix = &prevWorkload.drawData.viewTransforms[viewProjMap.prevTransformIndex];
++                        prevProjMatrix = &prevWorkload.drawData.projTransforms[viewProjMap.prevTransformIndex];
++                        rigidBody = &viewProjMap.rigidBody;
++                    }
++                    else {
++                        static int reported = 0;
++                        if (reported < 8) {
++                            reported++;
++                            std::fprintf(stderr, "RT64: interpolation skipped, prevTransformIndex %u out of range (view %zu, proj %zu)\n",
++                                         viewProjMap.prevTransformIndex, prevWorkload.drawData.viewTransforms.size(),
++                                         prevWorkload.drawData.projTransforms.size());
++                        }
++                    }
+                 }
+             }
+ 
+diff --git a/src/hle/rt64_game_frame.cpp b/src/hle/rt64_game_frame.cpp
+--- a/src/hle/rt64_game_frame.cpp
++++ b/src/hle/rt64_game_frame.cpp
+@@ -434,7 +434,9 @@ namespace RT64 {
+ 
+             // Projection for the entire scene has been matched already, copy the mapping.
+             if (mappedViewProjIndex < UINT32_MAX) {
+-                firstCurWorkloadMap.viewProjections[curProj.transformsIndex] = firstCurWorkloadMap.viewProjections[mappedViewProjIndex];
++                if (curProj.transformsIndex < firstCurWorkloadMap.viewProjections.size()) {
++                    firstCurWorkloadMap.viewProjections[curProj.transformsIndex] = firstCurWorkloadMap.viewProjections[mappedViewProjIndex];
++                }
+             }
+ 
+             // Can't map to a previous projection.
+@@ -443,6 +445,12 @@ namespace RT64 {
+             }
+ 
+             if (mappedViewProjIndex == UINT32_MAX) {
++                // A scene can span workloads with different transform counts; the
++                // map below belongs to the first workload of the scene only.
++                if (curProj.transformsIndex >= firstCurWorkloadMap.viewProjections.size()) {
++                    continue;
++                }
++
+                 GameFrameMap::ViewProjectionMap &viewProjMap = firstCurWorkloadMap.viewProjections[curProj.transformsIndex];
+                 if (viewProjMap.mapped) {
+                     mappedViewProjIndex = curProj.transformsIndex;
+@@ -481,7 +489,7 @@ namespace RT64 {
+                 }
+ 
+                 if (viewProjMap.mapped) {
+-                    if (firstPrevWorkloadMap != nullptr) {
++                    if (firstPrevWorkloadMap != nullptr && prevProj.transformsIndex < firstPrevWorkloadMap->viewProjections.size()) {
+                         const GameFrameMap::ViewProjectionMap &prevViewProjMap = firstPrevWorkloadMap->viewProjections[prevProj.transformsIndex];
+                         viewProjMap.rigidBody = prevViewProjMap.rigidBody;
+                     }

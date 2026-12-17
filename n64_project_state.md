@@ -3720,3 +3720,61 @@ Intel.PresentMon.Console`); it is a diagnostic only, not a build dependency.
 - The same default applies to the (on-hold) Switch build; if it resumes, the
   extra frames at 2133x1200 internal are likely too heavy for the Tegra and
   should be PC-only.
+
+---
+
+## Session 25 - 2026-12-17 - RT64 interpolation bounds guards; race-length check
+
+### Race test findings (60 fps lock)
+
+The race test (`SCARS_INPUT_SCRIPT` title Start, then A; and a pause/DOWN x3/A/A
+RETIRE run) confirmed:
+
+- the race renders at 1920x1080 / 16:9 (`final_race.png`), and a RETIRE advances
+  the cup round (transition screens, then the next track) without
+  `Failed to find function` - the Session 22 handler fix holds;
+- with interpolation on (default 60), RT64 crashed with an ACCESS_VIOLATION in
+  its frame-matching/interpolation code. With `SCARS_FPS=original` the same
+  85 s session ran to completion with no crash.
+
+### Crash 1 - ProjectionProcessor::processScene
+
+`prevTransformIndex` from `frameMap.workloads[...].viewProjections` was
+dereferenced into `prevWorkload.drawData.{view,proj}Transforms` after the
+previous workload had been recycled with fewer transforms. Guard: skip
+interpolation for that projection when the index is out of range (logs
+`RT64: interpolation skipped, prevTransformIndex ...` once, up to 8 times).
+This guard did fire in practice (`prevTransformIndex 2 out of range (view 1,
+proj 1)`), so it is a real OOB, not a theoretical one.
+
+### Crash 2 - GameFrame::matchScene
+
+The scene map is sized from the scene's first workload but indexed with
+`curProj.transformsIndex` / `prevProj.transformsIndex` from every projection in
+the scene. A scene spanning workloads with different transform counts wrote past
+the vector (0xC0000005 write in `RigidBody::updateDecomposition`). Guard the
+three accesses with the map's size; skip projections that fall outside.
+
+### Delivered
+
+- `patches/rt64/interpolation-bounds-guard.patch` (both files; applies cleanly
+  to clean RT64 `6f1c2d9`).
+- `tools/patch_rt64.ps1` - idempotent apply script (checks both guards; refuses
+  a partially guarded tree). RT64 is fetched/gitignored, so this is how the fix
+  survives a re-fetch.
+- README: PC requirement mentions `tools/patch_rt64.ps1`.
+
+### Verified
+
+- Patch applies to a clean `6f1c2d9` worktree (`git apply --check` exit 0).
+- Rebuilt `rt64.lib` + `scars.exe`; three 70 s sessions at the default 60 fps
+  lock (title, race with held A) exited with `exited_early=False`, no crash
+  stack, no lookup failure; only the guard's skip lines appeared.
+- Screenshot of the race at 1920x1080 (16:9 HUD/cars/lap counter).
+
+### Note
+
+One isolated HEAP_CORRUPTION (0xC0000374) in `dxcompiler.dll` during shader
+linking was seen once after the first guard and before the second; it did not
+recur in the three subsequent runs. Watch for it in longer soaks - it looks
+unrelated to the projection/matching indices.

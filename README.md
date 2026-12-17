@@ -102,7 +102,9 @@ git commit -m "Update N64Recomp"
 - Ninja
 - A C++20 compiler: Clang 16+, clang-cl, or MSVC 2022+
 - Git (submodules)
-- For the PC window: SDL2 and RT64 (`powershell -File tools/fetch_rt64.ps1`)
+- For the PC window: SDL2 and RT64 (`powershell -File tools/fetch_rt64.ps1`, then
+  `powershell -File tools/patch_rt64.ps1` for the frame-interpolation bounds
+  guard)
 - For AOT generation: Ghidra 12 (`SCARS_GHIDRA_DIR`), Python 3, and n64sym
   (auto-downloaded on first run)
 - For the Switch target: devkitPro (devkitA64 + libnx), `switch-sdl2`, and NXVK;
