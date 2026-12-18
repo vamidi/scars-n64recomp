@@ -1,0 +1,21 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "S.C.A.R.S",
+  "system": "N64",
+  "type": "recomp",
+  "original": {
+    "region": "Europe",
+    "revision": "0",
+    "sha1": "8b4ebad8b7f50381ba2e16d0c475332837bb5780"
+  },
+  "project": "SCARS: Recompiled",
+  "status": "in-progress",
+  "targets": ["Windows", "Linux", "macOS", "Switch"],
+  "toolchain": ["N64Recomp", "RT64"],
+  "approach": "Static recompilation with N64Recomp and N64ModernRuntime, rendered with RT64 through SDL2 (NXVK on Switch)",
+  "maintainers": [
+    { "name": "Vamidi", "link": "https://github.com/vamidi" }
+  ],
+  "help": ["Different platforms such as switch"],
+  "notes": "Boots on PC through title, menus, cup select and race with RT64 at 60 fps, Controller Pak saving, and the real aspMain audio microcode recompiled with RSPRecomp. Switch builds to scars.nro and boots under Eden; RT64/NXVK and console-only behaviour still need hardware validation."
+}
